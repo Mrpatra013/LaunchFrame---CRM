@@ -191,7 +191,7 @@ export function TaskModal({ ws, task, onClose }) {
       }
     >
       {!editable && <p className="muted" style={{ margin: 0, fontSize: 13 }}>View only: you don’t have permission to edit this task.</p>}
-      <fieldset disabled={!editable} style={{ border: 0, padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <fieldset disabled={!editable} style={{ border: 0, padding: 0, margin: 0, width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div className="field">
         <label>Title</label>
         <input className="input" autoFocus={CAN_AUTOFOCUS && editable} value={f.title} onChange={set('title')} onKeyDown={(e) => e.key === 'Enter' && save()} placeholder="What needs doing?" />
