@@ -39,7 +39,7 @@ export default function Members({ ws }) {
   const [confirmNode, ask] = useConfirm()
 
   const memberIds = new Set(ws.members.map((m) => m.userId))
-  const others = state.team.filter((u) => !memberIds.has(u.id) && !u.isOwner)
+  const others = state.team.filter((u) => !memberIds.has(u.id) && !u.isFounder)
 
   return (
     <>

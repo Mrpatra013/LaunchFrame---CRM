@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
-import { can, unseenTotal, useStore, useWorkspace } from './store.jsx'
+import { can, unreadDms, unseenTotal, useStore, useWorkspace } from './store.jsx'
 import Login from './components/Login.jsx'
 import { Avatar, CAN_AUTOFOCUS, Modal } from './components/ui.jsx'
 import { IconArrowRight, IconLogOut, IconMenu, IconPlus, IconX } from './components/Icons.jsx'
 import Overview from './components/Overview.jsx'
 import Members from './components/Members.jsx'
 import Channels from './components/Channels.jsx'
+import Inbox from './components/Inbox.jsx'
 import Tasks from './components/Tasks.jsx'
 import Timeline from './components/Timeline.jsx'
 import Settings from './components/Settings.jsx'
@@ -13,6 +14,7 @@ import Settings from './components/Settings.jsx'
 const TABS = [
   { key: 'overview', label: 'Overview' },
   { key: 'channels', label: 'Channels', count: (w) => w.channels.length },
+  { key: 'inbox', label: 'Inbox' },
   { key: 'tasks', label: 'Tasks', count: (w) => w.tasks.filter((t) => t.status !== 'done').length },
   { key: 'timeline', label: 'Timeline' },
   { key: 'members', label: 'Members', count: (w) => w.members.length },
@@ -58,7 +60,7 @@ function Shell() {
         <div className="rail-top">
           <div className="brand">
             LaunchFrame CRM
-            <small>{state.me?.isOwner ? 'Founder dashboard' : 'Team dashboard'}</small>
+            <small>{state.me?.isFounder ? 'Founder dashboard' : state.me?.isOwner ? 'Co-founder dashboard' : 'Team dashboard'}</small>
           </div>
           <button className="rail-close" onClick={() => setRailOpen(false)} aria-label="Close sidebar" title="Close"><IconX size={18} /></button>
         </div>
@@ -83,7 +85,7 @@ function Shell() {
           <Avatar user={state.me} />
           <div className="who">
             <b>{state.me?.name}</b>
-            <span>{state.me?.isOwner ? 'Founder' : ws?.myRole === 'owner' ? 'Co-founder' : 'Teammate'}</span>
+            <span>{state.me?.isFounder ? 'Founder' : state.me?.isOwner || ws?.myRole === 'owner' ? 'Co-founder' : 'Teammate'}</span>
           </div>
           <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={() => dispatch({ type: 'signOut' })}><IconLogOut size={16} /></button>
         </div>
@@ -119,7 +121,9 @@ function Shell() {
                     {t.label}
                     {t.key === 'channels' && unseenTotal(ws, state.me.id) > 0
                       ? <span className="unread-ct" title="Unread messages">{unseenTotal(ws, state.me.id)}</span>
-                      : t.count && <span className="n">{t.count(ws)}</span>}
+                      : t.key === 'inbox' && unreadDms(state.dms, state.me.id) > 0
+                        ? <span className="unread-ct" title="Unread private messages">{unreadDms(state.dms, state.me.id)}</span>
+                        : t.count && <span className="n">{t.count(ws)}</span>}
                   </button>
                 ))}
               </nav>
@@ -127,6 +131,7 @@ function Shell() {
 
             {tab === 'overview' && <div key={tab} className="view"><Overview ws={ws} go={go} /></div>}
             {tab === 'channels' && <div key={tab} className="view flush"><Channels ws={ws} /></div>}
+            {tab === 'inbox' && <div key={tab} className="view flush"><Inbox /></div>}
             {tab === 'tasks' && <div key={tab} className="view"><Tasks ws={ws} /></div>}
             {tab === 'timeline' && <div key={tab} className="view"><Timeline ws={ws} /></div>}
             {tab === 'members' && <div key={tab} className="view"><Members ws={ws} /></div>}
@@ -173,7 +178,7 @@ function MemberStack({ ws, onClick }) {
 }
 
 function CreateWorkspace({ onClose, onDone }) {
-  const { dispatch } = useStore()
+  const { state, dispatch } = useStore()
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false)
@@ -200,7 +205,7 @@ function CreateWorkspace({ onClose, onDone }) {
           <label>What is it for?</label>
           <textarea className="textarea" maxLength={500} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Optional — shown under the workspace title" />
         </div>
-        <p className="muted" style={{ margin: 0, fontSize: 13 }}>A <b>#general</b> channel is created for you. You’ll be its founder, with every permission.</p>
+        <p className="muted" style={{ margin: 0, fontSize: 13 }}>A <b>#general</b> channel is created for you. {state.me?.isFounder ? 'You’ll be its founder, with every permission.' : 'The founder owns it and you’ll be co-founder, with every permission.'}</p>
       </form>
     </Modal>
   )

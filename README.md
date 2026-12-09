@@ -13,7 +13,7 @@ Workspaces, teammates with roles and permissions, channels for chat, and tasks w
 
 ## Setup (already done for the current project)
 
-1. Supabase project → SQL Editor: run [`0001_init.sql`](supabase/migrations/0001_init.sql), [`0002_private_team.sql`](supabase/migrations/0002_private_team.sql), [`0003_member_perms.sql`](supabase/migrations/0003_member_perms.sql), [`0004_message_delete.sql`](supabase/migrations/0004_message_delete.sql), [`0005_message_reads.sql`](supabase/migrations/0005_message_reads.sql), [`0006_rename_channels.sql`](supabase/migrations/0006_rename_channels.sql), [`0007_tasks_view_only.sql`](supabase/migrations/0007_tasks_view_only.sql), [`0008_message_reactions.sql`](supabase/migrations/0008_message_reactions.sql), then [`0009_co_owners.sql`](supabase/migrations/0009_co_owners.sql).
+1. Supabase project → SQL Editor: run [`0001_init.sql`](supabase/migrations/0001_init.sql), [`0002_private_team.sql`](supabase/migrations/0002_private_team.sql), [`0003_member_perms.sql`](supabase/migrations/0003_member_perms.sql), [`0004_message_delete.sql`](supabase/migrations/0004_message_delete.sql), [`0005_message_reads.sql`](supabase/migrations/0005_message_reads.sql), [`0006_rename_channels.sql`](supabase/migrations/0006_rename_channels.sql), [`0007_tasks_view_only.sql`](supabase/migrations/0007_tasks_view_only.sql), [`0008_message_reactions.sql`](supabase/migrations/0008_message_reactions.sql), then [`0009_co_owners.sql`](supabase/migrations/0009_co_owners.sql), [`0010_cofounder_view.sql`](supabase/migrations/0010_cofounder_view.sql), [`0011_direct_messages.sql`](supabase/migrations/0011_direct_messages.sql), then [`0012_start_task.sql`](supabase/migrations/0012_start_task.sql).
 2. Edge Functions → Deploy a new function → via editor: name `manage-member`, paste [`supabase/functions/manage-member/index.ts`](supabase/functions/manage-member/index.ts), then click Deploy.
 3. Authentication → Sign In / Providers: turn **off** "Allow new users to sign up" and "Confirm email".
 4. Authentication → Users → **Add user → Create new user**: your email + password, with "Auto Confirm User" ticked. This first account becomes the owner.
@@ -24,11 +24,27 @@ Workspaces, teammates with roles and permissions, channels for chat, and tasks w
    ```
 6. `npm install && npm run dev`, then open http://localhost:5180.
 
-## Owners and co-owners
+## Start button (task workflow)
 
-- Whoever creates a workspace is its **main owner**. Nobody can remove or demote the main owner, and only they can delete the workspace.
-- The main owner can click **Make owner** on any teammate in Members (and **Remove owner** to undo it).
-- Co-owners get the Owner tag and every permission in that workspace: settings, channels, tasks, adding teammates, editing their permissions, new passwords and removing them. They can't change or remove other owners.
+- When a task is in **To do**, its assigned teammate sees a blue **▶ Start** button on the card, in the list and in the task dialog. Nobody else gets it, the founder included.
+- Start moves the task to **In progress** and records the time (shown as "Started 16:28" on the card and "Started … by …" in the dialog). It works even for teammates whose tasks are otherwise view only.
+- The founder then moves it to **Review** after the work is submitted, then **Done**. Moving a task back to To do clears the start time.
+- The database enforces it: `start_task()` only works for the assignee, and the start time can't be edited by hand.
+
+## Inbox (private messages)
+
+- The **Inbox** tab, next to Channels, holds one-to-one conversations with anyone you share a workspace with.
+- A conversation is readable **only by its two people**. The Founder and co-founders can't see other people's chats; the database enforces this (`direct_messages` row-level security), not just the screen.
+- Red unread counts on the tab and each person, a "new messages" divider, ✓ sent / blue ✓✓ seen, emoji, and Delete for your own messages within 5 hours.
+- On iPhone it works like WhatsApp: the list first, then the chat full screen with a back arrow.
+
+## Founder and co-founders
+
+- You are the **Founder** (`profiles.is_founder`, the first account). You're the protected main owner of each one (`workspaces.owner_id`), and only you can delete it.
+- Tap a teammate's name in Members to open their dialog: permission switches, **★ Make co-founder**, **New password** and **Remove**. Only the Founder sees Make / Remove co-founder.
+- Co-founders see the same app as you (Co-founder dashboard, + New workspace, the full team list). A workspace a co-founder creates still belongs to you (`owner_id`), with them as its co-founder.
+- **Co-founders** (`workspace_members.role = 'owner'`) get every permission in that workspace: settings, channels, tasks, adding teammates, editing their permissions, new passwords and removing them. They can't change co-founders, remove the Founder or delete the workspace.
+- Tags next to names: **FOUNDER** (solid blue) and **CO-FOUNDER** (light blue), in Members and chat.
 
 ## Permissions (no roles)
 

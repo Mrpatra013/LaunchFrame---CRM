@@ -139,3 +139,28 @@ export function IconChecks({ size = 15, className }) {
     </svg>
   )
 }
+
+export function IconArrowLeft({ size = 18, className }) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M19 12H5M12 19l-7-7 7-7" />
+    </svg>
+  )
+}
+
+export function IconSearch({ size = 16, className }) {
+  return (
+    <svg {...base(size, className)}>
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
+    </svg>
+  )
+}
+
+export function IconPlay({ size = 14, className }) {
+  return (
+    <svg {...base(size, className)} fill="currentColor" strokeWidth={1.4}>
+      <path d="M7 4.5v15a.5.5 0 0 0 .77.42l11.5-7.5a.5.5 0 0 0 0-.84L7.77 4.08A.5.5 0 0 0 7 4.5Z" />
+    </svg>
+  )
+}

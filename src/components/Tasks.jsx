@@ -1,7 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
 import { PRIORITIES, STATUSES, can, canEditTask, useStore } from '../store.jsx'
-import { Avatar, CAN_AUTOFOCUS, EmojiPicker, Modal, dueInfo, insertAtCursor, Linkify, splitLinks } from './ui.jsx'
-import { IconArrowUpRight, IconPlus, IconSmile } from './Icons.jsx'
+import { Avatar, CAN_AUTOFOCUS, EmojiPicker, Modal, dueInfo, fmtTime, insertAtCursor, Linkify, splitLinks } from './ui.jsx'
+import { IconArrowUpRight, IconPlay, IconPlus, IconSmile } from './Icons.jsx'
+
+/** Only the assigned teammate gets a Start button, while the task is still To do. */
+const canStart = (t, me) => t.status === 'todo' && !!t.assigneeId && t.assigneeId === me
+
+function StartButton({ onStart, className = '' }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <button type="button" className={`btn start-btn sm ${className}`} disabled={busy}
+      onClick={async (e) => { e.stopPropagation(); setBusy(true); await onStart(); setBusy(false) }}>
+      <IconPlay size={12} />{busy ? 'Starting…' : 'Start'}
+    </button>
+  )
+}
+
+const startedLabel = (t) => t.startedAt && t.status !== 'todo' ? `Started ${fmtTime(t.startedAt)}` : null
 
 export default function Tasks({ ws }) {
   const { state, dispatch } = useStore()
@@ -14,6 +29,8 @@ export default function Tasks({ ws }) {
 
   const tasks = ws.tasks.filter((t) => who === 'all' || (who === 'none' ? !t.assigneeId : t.assigneeId === who))
   const members = ws.members
+
+  const start = (t) => dispatch({ type: 'startTask', wsId: ws.id, taskId: t.id })
 
   const drop = (status) => {
     if (dragId) dispatch({ type: 'moveTask', wsId: ws.id, taskId: dragId, status })
@@ -65,6 +82,7 @@ export default function Tasks({ ws }) {
                   <TaskCard key={t.id} t={t} user={state.users[t.assigneeId]}
                     dragging={dragId === t.id}
                     movable={canEditTask(ws)}
+                    onStart={canStart(t, state.me.id) ? () => start(t) : null}
                     onDragStart={() => setDragId(t.id)}
                     onDragEnd={() => { setDragId(null); setOverCol(null) }}
                     onOpen={() => setEditing(t)} />
@@ -97,6 +115,7 @@ export default function Tasks({ ws }) {
                           {STATUSES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
                         </select>
                       ) : <span className="chip">{STATUSES.find((s) => s.key === t.status)?.label}</span>}
+                      {canStart(t, state.me.id) && <StartButton className="in-list" onStart={() => start(t)} />}
                     </td>
                     <td className="hide-sm"><span className={`chip p-${t.priority}`}>{t.priority}</span></td>
                     <td className="due-cell"><span className={`due ${d.cls}`}>{d.label}</span></td>
@@ -114,8 +133,9 @@ export default function Tasks({ ws }) {
   )
 }
 
-function TaskCard({ t, user, dragging, movable, onDragStart, onDragEnd, onOpen }) {
+function TaskCard({ t, user, dragging, movable, onStart, onDragStart, onDragEnd, onOpen }) {
   const d = dueInfo(t)
+  const started = startedLabel(t)
   return (
     <div
       className={`tcard ${dragging ? 'dragging' : ''} ${t.status === 'done' ? 'is-done' : ''} ${movable ? '' : 'locked'}`}
@@ -128,6 +148,8 @@ function TaskCard({ t, user, dragging, movable, onDragStart, onDragEnd, onOpen }
       <h4>{t.title}</h4>
       <span className={`chip p-${t.priority}`}>{t.priority}</span>
       {user && <span className="tcard-who">{user.name}</span>}
+      {started && t.status === 'doing' && <span className="tcard-started"><IconPlay size={9} />{started}</span>}
+      {onStart && <StartButton className="in-card" onStart={onStart} />}
       <div className="foot">
         <span className={`due ${d.cls}`}>{d.label}</span>
         <Avatar user={user} size="sm" />
@@ -190,6 +212,15 @@ export function TaskModal({ ws, task, onClose }) {
         </>
       }
     >
+      {!isNew && canStart(task, me) && (
+        <div className="start-banner">
+          <div><b>This task is yours.</b><span>Press Start when you begin. It moves to In progress so the founder can see you’re on it.</span></div>
+          <StartButton onStart={async () => { if (await dispatch({ type: 'startTask', wsId: ws.id, taskId: task.id })) onClose() }} />
+        </div>
+      )}
+      {!isNew && startedLabel(task) && (
+        <p className="started-note"><IconPlay size={10} />{startedLabel(task)} by {state.users[task.assigneeId]?.name || 'the assignee'}</p>
+      )}
       {!editable && <p className="muted" style={{ margin: 0, fontSize: 13 }}>View only: you don’t have permission to edit this task.</p>}
       <fieldset disabled={!editable} style={{ border: 0, padding: 0, margin: 0, width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div className="field">

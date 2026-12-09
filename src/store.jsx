@@ -40,6 +40,10 @@ export const unseenIn = (channel, uid) =>
   channel.messages.filter((m) => m.userId !== uid && !m.reads.some((r) => r.userId === uid)).length
 export const unseenTotal = (ws, uid) => ws.channels.reduce((n, c) => n + unseenIn(c, uid), 0)
 
+/** Inbox: unread private messages sent to `uid` (all, or from one person). */
+export const unreadDms = (dms, uid, from) =>
+  dms.filter((d) => d.to === uid && !d.readAt && (!from || d.from === from)).length
+
 /** 'Founder' (created the workspace), 'Co-founder' (made one by the founder) or null for teammates. */
 export const roleTag = (ws, member) =>
   member.userId === ws.ownerId ? 'Founder' : member.role === 'owner' ? 'Co-founder' : null
@@ -59,9 +63,10 @@ const profileToUser = (p) => p && {
   name: p.full_name || p.username || p.email,
   username: p.username || null,
   email: p.email?.endsWith('@launchframe.invalid') ? null : p.email,
-  isOwner: !!p.is_owner,
+  isOwner: !!p.is_owner, // founder view: the Founder and co-founders
+  isFounder: !!p.is_founder,
 }
-const PROFILE_COLS = 'id, full_name, email, username, is_owner'
+const PROFILE_COLS = 'id, full_name, email, username, is_owner, is_founder'
 
 async function callMemberFn(body) {
   const { data, error } = await supabase.functions.invoke('manage-member', { body })
@@ -95,6 +100,7 @@ function toWorkspace(row, uid, { members, channels, messages, tasks, reads, reac
     tasks: tasks.map((t) => ({
       id: t.id, title: t.title, desc: t.description, assigneeId: t.assignee_id, status: t.status,
       priority: t.priority, start: t.start_date || '', due: t.due_date || '', createdBy: t.created_by,
+      startedAt: t.started_at ? new Date(t.started_at).getTime() : null,
     })),
   }
 }
@@ -123,6 +129,8 @@ export function StoreProvider({ children }) {
   })
   const [active, setActive] = useState(null)
   const [team, setTeam] = useState([]) // owner only: every teammate across your workspaces
+  const [dms, setDms] = useState([]) // Inbox: private messages you sent or received, oldest first
+  const [contacts, setContacts] = useState([]) // Inbox: everyone you can message (share a workspace) + past chats
   const [loaded, setLoaded] = useState(false)
   const [toast, setToast] = useState(null)
   const uid = session?.user?.id
@@ -162,6 +170,33 @@ export function StoreProvider({ children }) {
     const rows = must(await supabase.from('profiles').select(PROFILE_COLS).neq('id', uid).order('full_name'))
     setTeam(rows.map(profileToUser))
   }, [uid])
+
+  // Inbox: only your own conversations come back (row-level security)
+  const loadInbox = useCallback(async () => {
+    if (!uid) return
+    const [people, rows] = await Promise.all([
+      supabase.from('profiles').select(PROFILE_COLS).neq('id', uid).order('full_name'),
+      supabase.from('direct_messages').select('id, sender_id, recipient_id, body, created_at, read_at').order('created_at', { ascending: false }).limit(3000),
+    ].map((p) => p.then(must)))
+    const list = people.map(profileToUser)
+    setContacts(list)
+    setUsers((u) => { const next = { ...u }; list.forEach((x) => (next[x.id] = x)); return next })
+    setDms(rows.reverse().map((r) => ({ id: r.id, from: r.sender_id, to: r.recipient_id, text: r.body, at: new Date(r.created_at).getTime(), readAt: r.read_at ? new Date(r.read_at).getTime() : null })))
+  }, [uid])
+
+  // Inbox live updates
+  useEffect(() => {
+    if (!uid) { setDms([]); setContacts([]); return }
+    loadInbox().catch((e) => setToast(friendly(e)))
+    let timer
+    const reload = () => { clearTimeout(timer); timer = setTimeout(() => loadInbox().catch(() => {}), 150) }
+    const ch = supabase.channel(`inbox:${uid}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${uid}` }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages', filter: `sender_id=eq.${uid}` }, reload)
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'direct_messages' }, reload)
+      .subscribe()
+    return () => { clearTimeout(timer); supabase.removeChannel(ch) }
+  }, [uid, loadInbox])
 
   const loadActive = useCallback(async (id) => {
     if (!id || !uid) return setActive(null)
@@ -386,10 +421,42 @@ export function StoreProvider({ children }) {
         }
         return true
 
+      case 'startTask':
+        // optimistic: the assignee sees it move to In progress straight away
+        setActive((w) => w && { ...w, tasks: w.tasks.map((t) => (t.id === a.taskId ? { ...t, status: 'doing', startedAt: Date.now() } : t)) })
+        try {
+          const { error } = await supabase.rpc('start_task', { p_task: a.taskId })
+          if (error) throw error
+        } finally {
+          await refresh()
+        }
+        return true
+
       case 'deleteTask':
         must(await supabase.from('tasks').delete().eq('id', a.taskId))
         await refresh()
         return true
+
+      case 'sendDm': {
+        const row = must(await supabase.from('direct_messages').insert({ sender_id: uid, recipient_id: a.to, body: a.text })
+          .select('id, created_at').single())
+        setDms((d) => d.some((x) => x.id === row.id) ? d : [...d, { id: row.id, from: uid, to: a.to, text: a.text, at: new Date(row.created_at).getTime(), readAt: null }])
+        return true
+      }
+
+      case 'deleteDm': {
+        const rows = must(await supabase.from('direct_messages').delete().eq('id', a.id).select('id'))
+        if (!rows?.length) throw new Error('You can only delete your own messages, within 5 hours of sending.')
+        setDms((d) => d.filter((x) => x.id !== a.id))
+        return true
+      }
+
+      case 'markDmRead': {
+        const { data: n, error } = await supabase.rpc('mark_dm_read', { p_other: a.from })
+        if (error) return null // best-effort
+        if (n > 0) setDms((d) => d.map((x) => (x.from === a.from && x.to === uid && !x.readAt ? { ...x, readAt: Date.now() } : x)))
+        return n
+      }
 
       case 'signOut':
         await supabase.auth.signOut()
@@ -410,7 +477,7 @@ export function StoreProvider({ children }) {
     }
   }
 
-  const state = { session, me, users, workspaces, activeWorkspaceId, team, loaded }
+  const state = { session, me, users, workspaces, activeWorkspaceId, team, loaded, dms, contacts }
   return (
     <Ctx.Provider value={{ state, dispatch, active, say: setToast }}>
       {children}
