@@ -104,9 +104,18 @@ function Shell() {
                   <MemberStack ws={ws} onClick={() => go('members')} />
                 </div>
               </div>
-              <nav className="tabs">
+              <nav className="tabs" role="tablist" aria-label="Workspace sections">
                 {tabs.map((t) => (
-                  <button key={t.key} className={`tab ${tab === t.key ? 'active' : ''}`} onClick={() => go(t.key)}>
+                  <button
+                    key={t.key}
+                    role="tab"
+                    aria-selected={tab === t.key}
+                    className={`tab ${tab === t.key ? 'active' : ''}`}
+                    onClick={(e) => {
+                      go(t.key)
+                      e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' })
+                    }}
+                  >
                     {t.label}
                     {t.key === 'channels' && unseenTotal(ws, state.me.id) > 0
                       ? <span className="unread-ct" title="Unread messages">{unseenTotal(ws, state.me.id)}</span>
@@ -116,12 +125,12 @@ function Shell() {
               </nav>
             </header>
 
-            {tab === 'overview' && <div className="view"><Overview ws={ws} go={go} /></div>}
-            {tab === 'channels' && <div className="view flush"><Channels ws={ws} /></div>}
-            {tab === 'tasks' && <div className="view"><Tasks ws={ws} /></div>}
-            {tab === 'timeline' && <div className="view"><Timeline ws={ws} /></div>}
-            {tab === 'members' && <div className="view"><Members ws={ws} /></div>}
-            {tab === 'settings' && myRole === 'owner' && <div className="view"><Settings ws={ws} /></div>}
+            {tab === 'overview' && <div key={tab} className="view"><Overview ws={ws} go={go} /></div>}
+            {tab === 'channels' && <div key={tab} className="view flush"><Channels ws={ws} /></div>}
+            {tab === 'tasks' && <div key={tab} className="view"><Tasks ws={ws} /></div>}
+            {tab === 'timeline' && <div key={tab} className="view"><Timeline ws={ws} /></div>}
+            {tab === 'members' && <div key={tab} className="view"><Members ws={ws} /></div>}
+            {tab === 'settings' && myRole === 'owner' && <div key={tab} className="view"><Settings ws={ws} /></div>}
           </>
         ) : state.activeWorkspaceId ? (
           <div className="zero"><div className="muted">Loading workspace…</div></div>
