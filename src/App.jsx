@@ -1,0 +1,198 @@
+import { useEffect, useState } from 'react'
+import { can, unseenTotal, useStore, useWorkspace } from './store.jsx'
+import Login from './components/Login.jsx'
+import { Avatar, Modal } from './components/ui.jsx'
+import { IconArrowRight, IconLogOut, IconMenu, IconPlus, IconX } from './components/Icons.jsx'
+import Overview from './components/Overview.jsx'
+import Members from './components/Members.jsx'
+import Channels from './components/Channels.jsx'
+import Tasks from './components/Tasks.jsx'
+import Timeline from './components/Timeline.jsx'
+import Settings from './components/Settings.jsx'
+
+const TABS = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'channels', label: 'Channels', count: (w) => w.channels.length },
+  { key: 'tasks', label: 'Tasks', count: (w) => w.tasks.filter((t) => t.status !== 'done').length },
+  { key: 'timeline', label: 'Timeline' },
+  { key: 'members', label: 'Members', count: (w) => w.members.length },
+  { key: 'settings', label: 'Settings', ownerOnly: true },
+]
+
+export default function App() {
+  const { state } = useStore()
+  if (state.session === undefined) return <Splash />
+  if (!state.session) return <Login />
+  if (!state.loaded) return <Splash />
+  return <Shell />
+}
+
+function Splash() {
+  return <div className="zero"><div className="ws-title" style={{ opacity: .9 }}>Loading…</div></div>
+}
+
+function Shell() {
+  const { state, dispatch } = useStore()
+  const ws = useWorkspace()
+  const [tab, setTab] = useState('overview')
+  const [creating, setCreating] = useState(false)
+  const [railOpen, setRailOpen] = useState(false)
+
+  useEffect(() => setRailOpen(false), [state.activeWorkspaceId])
+  // Escape closes the sidebar on small screens
+  useEffect(() => {
+    if (!railOpen) return
+    const onKey = (e) => e.key === 'Escape' && setRailOpen(false)
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [railOpen])
+
+  const tabs = TABS.filter((t) => !t.ownerOnly || ws?.myRole === 'owner')
+  const go = (t) => setTab(t)
+  const myRole = ws?.myRole
+
+  return (
+    <div className="shell">
+      {railOpen && <div className="rail-scrim" onClick={() => setRailOpen(false)} aria-hidden="true" />}
+      <aside className={`rail ${railOpen ? 'open' : ''}`}>
+        <div className="rail-top">
+          <div className="brand">
+            LaunchFrame CRM
+            <small>{state.me?.isOwner ? 'Founder dashboard' : 'Team dashboard'}</small>
+          </div>
+          <button className="rail-close" onClick={() => setRailOpen(false)} aria-label="Close sidebar" title="Close"><IconX size={18} /></button>
+        </div>
+
+        <div className="eyebrow">Workspaces</div>
+        <div className="ws-list">
+          {state.workspaces.map((w) => (
+            <button
+              key={w.id}
+              className={`ws-item ${w.id === state.activeWorkspaceId ? 'active' : ''}`}
+              onClick={() => { dispatch({ type: 'selectWorkspace', id: w.id }); setTab('overview'); setRailOpen(false) }}
+            >
+              <span className="ws-mark">{w.name[0]?.toUpperCase()}</span>
+              <span className="name">{w.name}</span>
+              <span className="count">{w.memberCount}</span>
+            </button>
+          ))}
+          {state.me?.isOwner && <button className="rail-new" onClick={() => setCreating(true)}><IconPlus size={15} />New workspace</button>}
+        </div>
+
+        <div className="rail-foot">
+          <Avatar user={state.me} />
+          <div className="who">
+            <b>{state.me?.name}</b>
+            <span>{state.me?.isOwner ? 'Founder' : ws?.myRole === 'owner' ? 'Co-founder' : 'Teammate'}</span>
+          </div>
+          <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={() => dispatch({ type: 'signOut' })}><IconLogOut size={16} /></button>
+        </div>
+      </aside>
+
+      <main className="main">
+        {ws ? (
+          <>
+            <header className="ws-head">
+              <div className="ws-head-top">
+                <div>
+                  <button className="btn ghost sm menu-btn" onClick={() => setRailOpen(true)} style={{ marginBottom: 12 }}><IconMenu size={15} />Workspaces</button>
+                  <div className="eyebrow" style={{ marginBottom: 10 }}>Workspace · {ws.ownerId === state.me?.id ? 'you’re founder' : myRole === 'owner' ? 'you’re co-founder' : 'teammate'}</div>
+                  <h1 className="ws-title">{ws.name}</h1>
+                  {ws.description && <p className="ws-desc">{ws.description}</p>}
+                </div>
+                <div className="row" style={{ flex: 'none' }}>
+                  <MemberStack ws={ws} onClick={() => go('members')} />
+                </div>
+              </div>
+              <nav className="tabs">
+                {tabs.map((t) => (
+                  <button key={t.key} className={`tab ${tab === t.key ? 'active' : ''}`} onClick={() => go(t.key)}>
+                    {t.label}
+                    {t.key === 'channels' && unseenTotal(ws, state.me.id) > 0
+                      ? <span className="unread-ct" title="Unread messages">{unseenTotal(ws, state.me.id)}</span>
+                      : t.count && <span className="n">{t.count(ws)}</span>}
+                  </button>
+                ))}
+              </nav>
+            </header>
+
+            {tab === 'overview' && <div className="view"><Overview ws={ws} go={go} /></div>}
+            {tab === 'channels' && <div className="view flush"><Channels ws={ws} /></div>}
+            {tab === 'tasks' && <div className="view"><Tasks ws={ws} /></div>}
+            {tab === 'timeline' && <div className="view"><Timeline ws={ws} /></div>}
+            {tab === 'members' && <div className="view"><Members ws={ws} /></div>}
+            {tab === 'settings' && myRole === 'owner' && <div className="view"><Settings ws={ws} /></div>}
+          </>
+        ) : state.activeWorkspaceId ? (
+          <div className="zero"><div className="muted">Loading workspace…</div></div>
+        ) : (
+          <div className="zero">
+            <div>
+              <button className="btn ghost sm menu-btn" onClick={() => setRailOpen(true)}><IconMenu size={15} />Menu</button>
+              <h1>No<br />workspace<br />no work.</h1>
+              {state.me?.isOwner ? (
+                <>
+                  <p>Create a workspace for a team, a client or a project. Then add teammates, open channels and hand out tasks.</p>
+                  <button className="btn blue" onClick={() => setCreating(true)}><IconPlus size={16} />Create a workspace</button>
+                </>
+              ) : (
+                <p>You’re not in any workspace yet. Ask the founder to add you.</p>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {creating && state.me?.isOwner && <CreateWorkspace onClose={() => setCreating(false)} onDone={() => { setCreating(false); setTab('members') }} />}
+    </div>
+  )
+}
+
+function MemberStack({ ws, onClick }) {
+  const { state } = useStore()
+  const shown = ws.members.slice(0, 5)
+  return (
+    <button onClick={onClick} className="row" style={{ background: 'none', border: 0, gap: 0, padding: 0 }} title="Members">
+      {shown.map((m, i) => (
+        <span key={m.userId} style={{ marginLeft: i ? -8 : 0, borderRadius: '50%', boxShadow: '0 0 0 2px var(--paper)' }}>
+          <Avatar user={state.users[m.userId]} />
+        </span>
+      ))}
+      {ws.members.length > 5 && <span className="mono muted" style={{ marginLeft: 8, fontSize: 12 }}>+{ws.members.length - 5}</span>}
+    </button>
+  )
+}
+
+function CreateWorkspace({ onClose, onDone }) {
+  const { dispatch } = useStore()
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async (e) => {
+    e?.preventDefault()
+    if (!name.trim() || busy) return
+    setBusy(true)
+    const id = await dispatch({ type: 'createWorkspace', name: name.trim(), description: description.trim() })
+    setBusy(false)
+    if (id) onDone()
+  }
+  return (
+    <Modal
+      title="New workspace"
+      onClose={onClose}
+      footer={<><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn blue" onClick={submit} disabled={busy || !name.trim()}>{busy ? 'Creating…' : <>Create & add team <IconArrowRight size={15} /></>}</button></>}
+    >
+      <form onSubmit={submit} style={{ display: 'contents' }}>
+        <div className="field">
+          <label>Name</label>
+          <input className="input" autoFocus maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Nova Rebrand, Social Team, Dev Squad" />
+        </div>
+        <div className="field">
+          <label>What is it for?</label>
+          <textarea className="textarea" maxLength={500} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Optional — shown under the workspace title" />
+        </div>
+        <p className="muted" style={{ margin: 0, fontSize: 13 }}>A <b>#general</b> channel is created for you. You’ll be its founder, with every permission.</p>
+      </form>
+    </Modal>
+  )
+}

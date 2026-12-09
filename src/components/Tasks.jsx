@@ -1,0 +1,258 @@
+import { useEffect, useRef, useState } from 'react'
+import { PRIORITIES, STATUSES, can, canEditTask, useStore } from '../store.jsx'
+import { Avatar, EmojiPicker, Modal, dueInfo, insertAtCursor, Linkify, splitLinks } from './ui.jsx'
+import { IconArrowUpRight, IconPlus, IconSmile } from './Icons.jsx'
+
+export default function Tasks({ ws }) {
+  const { state, dispatch } = useStore()
+  const [view, setView] = useState('board')
+  const [who, setWho] = useState('all')
+  const [editing, setEditing] = useState(null) // task object or {} for new
+  const [dragId, setDragId] = useState(null)
+  const [overCol, setOverCol] = useState(null)
+  const [phoneCol, setPhoneCol] = useState('todo') // phones show one status column at a time
+
+  const tasks = ws.tasks.filter((t) => who === 'all' || (who === 'none' ? !t.assigneeId : t.assigneeId === who))
+  const members = ws.members
+
+  const drop = (status) => {
+    if (dragId) dispatch({ type: 'moveTask', wsId: ws.id, taskId: dragId, status })
+    setDragId(null)
+    setOverCol(null)
+  }
+
+  return (
+    <>
+      <div className="section-head tasks-head">
+        <div className="toolbar">
+          <div className="seg">
+            <button className={view === 'board' ? 'on' : ''} onClick={() => setView('board')}>Board</button>
+            <button className={view === 'list' ? 'on' : ''} onClick={() => setView('list')}>List</button>
+          </div>
+          <select className="role-select" value={who} onChange={(e) => setWho(e.target.value)} aria-label="Filter by assignee">
+            <option value="all">Everyone</option>
+            {members.map((m) => <option key={m.userId} value={m.userId}>{state.users[m.userId]?.name}</option>)}
+            <option value="none">Unassigned</option>
+          </select>
+        </div>
+        {can(ws, 'createTasks') && <button className="btn blue new-task-btn" onClick={() => setEditing({})}><IconPlus size={15} />New task</button>}
+      </div>
+
+      {view === 'board' && (
+        <div className="board-tabs" role="tablist" aria-label="Status">
+          {STATUSES.map((s) => (
+            <button key={s.key} role="tab" aria-selected={phoneCol === s.key} className={`${s.key} ${phoneCol === s.key ? 'on' : ''}`} onClick={(e) => { setPhoneCol(s.key); e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' }) }}>
+              {s.label}<span>{tasks.filter((t) => t.status === s.key).length}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {view === 'board' ? (
+        <div className="board">
+          {STATUSES.map((s) => {
+            const col = tasks.filter((t) => t.status === s.key)
+            return (
+              <div
+                key={s.key}
+                className={`col ${s.key} ${overCol === s.key ? 'over' : ''} ${phoneCol === s.key ? 'col-active' : ''}`}
+                onDragOver={(e) => { e.preventDefault(); setOverCol(s.key) }}
+                onDragLeave={() => setOverCol((c) => (c === s.key ? null : c))}
+                onDrop={() => drop(s.key)}
+              >
+                <div className="col-head"><b>{s.label}</b><span>{col.length}</span></div>
+                {col.map((t) => (
+                  <TaskCard key={t.id} t={t} user={state.users[t.assigneeId]}
+                    dragging={dragId === t.id}
+                    movable={canEditTask(ws)}
+                    onDragStart={() => setDragId(t.id)}
+                    onDragEnd={() => { setDragId(null); setOverCol(null) }}
+                    onOpen={() => setEditing(t)} />
+                ))}
+                {col.length === 0 && <div className="col-empty">No tasks here</div>}
+                {can(ws, 'createTasks') && (
+                  <button className="icon-btn col-add" style={{ width: '100%', justifyContent: 'flex-start', padding: '8px 10px' }}
+                    onClick={() => setEditing({ status: s.key })}><IconPlus size={14} />Add</button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="card task-list" style={{ overflowX: 'auto' }}>
+          <table className="table">
+            <thead><tr><th>Task</th><th>Assignee</th><th>Status</th><th className="hide-sm">Priority</th><th>Due</th></tr></thead>
+            <tbody>
+              {[...tasks].sort((a, b) => (a.due || '9').localeCompare(b.due || '9')).map((t) => {
+                const u = state.users[t.assigneeId]
+                const d = dueInfo(t)
+                return (
+                  <tr key={t.id} onClick={() => setEditing(t)} style={{ cursor: 'pointer' }}>
+                    <td className="tl-title-cell" style={{ fontWeight: 600, textDecoration: t.status === 'done' ? 'line-through' : 'none' }}>{t.title}</td>
+                    <td className="who-cell"><div className="row" style={{ gap: 8 }}><Avatar user={u} size="sm" /><span style={{ fontSize: 13 }}>{u?.name || 'Unassigned'}</span></div></td>
+                    <td className="status-cell">
+                      {canEditTask(ws) ? (
+                        <select className="role-select" value={t.status} onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => dispatch({ type: 'moveTask', wsId: ws.id, taskId: t.id, status: e.target.value })}>
+                          {STATUSES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                        </select>
+                      ) : <span className="chip">{STATUSES.find((s) => s.key === t.status)?.label}</span>}
+                    </td>
+                    <td className="hide-sm"><span className={`chip p-${t.priority}`}>{t.priority}</span></td>
+                    <td className="due-cell"><span className={`due ${d.cls}`}>{d.label}</span></td>
+                  </tr>
+                )
+              })}
+              {!tasks.length && <tr><td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 32 }}>No tasks yet.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {editing && <TaskModal ws={ws} task={editing} onClose={() => setEditing(null)} />}
+    </>
+  )
+}
+
+function TaskCard({ t, user, dragging, movable, onDragStart, onDragEnd, onOpen }) {
+  const d = dueInfo(t)
+  return (
+    <div
+      className={`tcard ${dragging ? 'dragging' : ''} ${t.status === 'done' ? 'is-done' : ''} ${movable ? '' : 'locked'}`}
+      draggable={movable}
+      title={movable ? undefined : 'View only: you can’t move this task'}
+      onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; onDragStart() }}
+      onDragEnd={onDragEnd}
+      onClick={onOpen}
+    >
+      <h4>{t.title}</h4>
+      <span className={`chip p-${t.priority}`}>{t.priority}</span>
+      {user && <span className="tcard-who">{user.name}</span>}
+      <div className="foot">
+        <span className={`due ${d.cls}`}>{d.label}</span>
+        <Avatar user={user} size="sm" />
+      </div>
+    </div>
+  )
+}
+
+export function TaskModal({ ws, task, onClose }) {
+  const { state, dispatch } = useStore()
+  const isNew = !task.id
+  const [f, setF] = useState({
+    title: '', desc: '', assigneeId: '', status: 'todo', priority: 'medium', start: '', due: '',
+    ...task,
+  })
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  const me = state.me.id
+  const canAssign = can(ws, 'assignTasks')
+  const editable = isNew ? can(ws, 'createTasks') : canEditTask(ws)
+  const canDelete = !isNew && canEditTask(ws)
+  // without "assign" permission you can only leave it unassigned or take it yourself
+  const members = ws.members.filter((m) => canAssign || m.userId === me || m.userId === task.assigneeId)
+  const badRange = f.start && f.due && f.start > f.due
+  const [busy, setBusy] = useState(false)
+  const links = splitLinks(f.desc || '').filter((p) => p.href)
+  const descRef = useRef(null)
+  const [emojiOpen, setEmojiOpen] = useState(false)
+  useEffect(() => {
+    if (!emojiOpen) return
+    const close = (e) => {
+      if (e.type === 'keydown') { if (e.key === 'Escape') { e.stopPropagation(); setEmojiOpen(false) } } // close just the picker, not the task
+      else if (!e.target.closest('.details-emoji')) setEmojiOpen(false)
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', close, true)
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', close, true) }
+  }, [emojiOpen])
+
+  const save = async () => {
+    if (!f.title.trim() || badRange || busy || !editable) return
+    setBusy(true)
+    const ok = await dispatch({ type: 'saveTask', wsId: ws.id, task: { ...f, title: f.title.trim(), assigneeId: f.assigneeId || null } })
+    setBusy(false)
+    if (ok) onClose()
+  }
+
+  return (
+    <Modal
+      title={isNew ? 'New task' : editable ? 'Edit task' : 'Task'}
+      onClose={onClose}
+      footer={
+        <>
+          {canDelete ? (
+            <button className="btn danger" onClick={async () => (await dispatch({ type: 'deleteTask', wsId: ws.id, taskId: task.id })) && onClose()}>Delete</button>
+          ) : <span />}
+          <div className="row">
+            <button className="btn ghost" onClick={onClose}>Cancel</button>
+            {editable && <button className="btn blue" onClick={save} disabled={!f.title.trim() || badRange || busy}>{busy ? 'Saving…' : isNew ? 'Create task' : 'Save'}</button>}
+          </div>
+        </>
+      }
+    >
+      {!editable && <p className="muted" style={{ margin: 0, fontSize: 13 }}>View only: you don’t have permission to edit this task.</p>}
+      <fieldset disabled={!editable} style={{ border: 0, padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="field">
+        <label>Title</label>
+        <input className="input" autoFocus value={f.title} onChange={set('title')} onKeyDown={(e) => e.key === 'Enter' && save()} placeholder="What needs doing?" />
+      </div>
+      <div className="field">
+        <div className="details-label">
+          <label>Details</label>
+          {editable && (
+            <span className="details-emoji">
+              <button type="button" className="emoji-btn" aria-label="Insert emoji" title="Insert emoji" aria-expanded={emojiOpen} onClick={() => setEmojiOpen((v) => !v)}><IconSmile size={17} /></button>
+              {emojiOpen && <EmojiPicker onPick={(e) => setF((cur) => ({ ...cur, desc: insertAtCursor(descRef.current, cur.desc || '', e) }))} />}
+            </span>
+          )}
+        </div>
+        {editable
+          ? <textarea ref={descRef} className="textarea" value={f.desc} onChange={set('desc')} placeholder="Brief, links, acceptance criteria…" />
+          : <div className="details-view">{f.desc ? <Linkify text={f.desc} /> : <span className="muted">No details</span>}</div>}
+        {editable && links.length > 0 && (
+          <div className="task-links">
+            <span className="mono muted">Links</span>
+            {links.map((l, i) => (
+              <a key={i} href={l.href} target="_blank" rel="noopener noreferrer" className="link-chip" title={l.href}>
+                <IconArrowUpRight size={12} />{l.text.replace(/^https?:\/\/(www\.)?/i, '').slice(0, 48)}{l.text.length > 56 ? '…' : ''}
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="grid2">
+        <div className="field">
+          <label>Assign to</label>
+          <select className="select" value={f.assigneeId || ''} onChange={set('assigneeId')}>
+            <option value="">Unassigned</option>
+            {members.map((m) => <option key={m.userId} value={m.userId}>{state.users[m.userId]?.name}{m.userId === me ? ' (me)' : ''}</option>)}
+          </select>
+        </div>
+        <div className="field">
+          <label>Priority</label>
+          <select className="select" value={f.priority} onChange={set('priority')}>
+            {PRIORITIES.map((p) => <option key={p} value={p}>{p[0].toUpperCase() + p.slice(1)}</option>)}
+          </select>
+        </div>
+        <div className="field">
+          <label>Start</label>
+          <input type="date" className="input" value={f.start} onChange={set('start')} />
+        </div>
+        <div className="field">
+          <label>Due</label>
+          <input type="date" className="input" value={f.due} onChange={set('due')} />
+        </div>
+      </div>
+      {badRange && <span style={{ color: 'var(--danger)', fontSize: 13 }}>Due date is before the start date.</span>}
+      <div className="field">
+        <label>Status</label>
+        <div className="seg" style={{ alignSelf: 'flex-start', flexWrap: 'wrap' }}>
+          {STATUSES.map((s) => (
+            <button key={s.key} type="button" className={f.status === s.key ? 'on' : ''} onClick={() => setF({ ...f, status: s.key })}>{s.label}</button>
+          ))}
+        </div>
+      </div>
+      </fieldset>
+    </Modal>
+  )
+}

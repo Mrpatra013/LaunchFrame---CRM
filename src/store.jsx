@@ -1,0 +1,423 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { supabase } from './lib/supabase.js'
+
+/* ------------------------------------------------------------------ *
+ * Supabase-backed store. Components read `state` and call
+ * `dispatch({ type, ... })`, which returns a promise: the action's
+ * result, or null if it failed (the error is shown as a toast).
+ * The active workspace is loaded in full and kept live with realtime.
+ * ------------------------------------------------------------------ */
+
+/* No roles: the owner can do everything, and each teammate has their own
+ * permissions per workspace (workspace_members.perms), set by the owner. */
+export const PERMISSIONS = [
+  { key: 'createTasks', label: 'Create tasks', hint: 'Add new tasks for themselves' },
+  { key: 'assignTasks', label: 'Assign tasks to others', hint: 'Pick anyone as the assignee' },
+  { key: 'editAllTasks', label: 'Edit any task & change status', hint: 'Edit, delete and move tasks (To do → Done). Without it, tasks are view only, even their own' },
+  { key: 'viewTimeline', label: 'See everyone’s tasks & timeline', hint: 'Otherwise they only see their own tasks' },
+  { key: 'manageChannels', label: 'Create & edit channels', hint: 'Create, rename and delete channels; also see private ones' },
+  { key: 'renameChannels', label: 'Rename channels', hint: 'Change the name of channels they can see' },
+]
+export const DEFAULT_PERMS = { createTasks: true, assignTasks: false, editAllTasks: false, viewTimeline: true, manageChannels: false, renameChannels: false }
+
+export const STATUSES = [
+  { key: 'todo', label: 'To do' },
+  { key: 'doing', label: 'In progress' },
+  { key: 'review', label: 'Review' },
+  { key: 'done', label: 'Done' },
+]
+
+export const PRIORITIES = ['low', 'medium', 'high', 'urgent']
+
+export const initials = (nameOrEmail = '?') => {
+  const base = nameOrEmail.includes('@') ? nameOrEmail.split('@')[0] : nameOrEmail
+  const parts = base.replace(/[._-]+/g, ' ').trim().split(/\s+/)
+  return ((parts[0]?.[0] || '?') + (parts[1]?.[0] || '')).toUpperCase()
+}
+
+/** Messages in a channel (or the whole workspace) that `uid` hasn't seen yet, not counting their own. */
+export const unseenIn = (channel, uid) =>
+  channel.messages.filter((m) => m.userId !== uid && !m.reads.some((r) => r.userId === uid)).length
+export const unseenTotal = (ws, uid) => ws.channels.reduce((n, c) => n + unseenIn(c, uid), 0)
+
+/** 'Founder' (created the workspace), 'Co-founder' (made one by the founder) or null for teammates. */
+export const roleTag = (ws, member) =>
+  member.userId === ws.ownerId ? 'Founder' : member.role === 'owner' ? 'Co-founder' : null
+
+/** Can the signed-in user edit (and change the status of) this task? */
+export const canEditTask = (ws) => can(ws, 'editAllTasks')
+
+/** Can the signed-in user do `perm` in this workspace? */
+export function can(ws, perm) {
+  if (!ws) return false
+  if (ws.myRole === 'owner') return true
+  return !!ws.myPerms?.[perm]
+}
+
+const profileToUser = (p) => p && {
+  id: p.id,
+  name: p.full_name || p.username || p.email,
+  username: p.username || null,
+  email: p.email?.endsWith('@launchframe.invalid') ? null : p.email,
+  isOwner: !!p.is_owner,
+}
+const PROFILE_COLS = 'id, full_name, email, username, is_owner'
+
+async function callMemberFn(body) {
+  const { data, error } = await supabase.functions.invoke('manage-member', { body })
+  if (error) {
+    let msg = error.message
+    try { msg = (await error.context.json()).error || msg } catch { /* not JSON */ }
+    if (/Failed to send|FunctionsFetchError|not found/i.test(msg)) msg = 'The teammate-login function isn’t deployed yet.'
+    throw new Error(msg)
+  }
+  return data
+}
+
+function toWorkspace(row, uid, { members, channels, messages, tasks, reads, reactions = [] }) {
+  const readsByMsg = {}
+  const reactsByMsg = {}
+  reactions.forEach((r) => (reactsByMsg[r.message_id] ||= []).push({ userId: r.user_id, emoji: r.emoji, at: new Date(r.created_at).getTime() }))
+  reads.forEach((r) => (readsByMsg[r.message_id] ||= []).push({ userId: r.user_id, at: new Date(r.seen_at).getTime() }))
+  const byChannel = {}
+  ;[...messages].reverse().forEach((m) => {
+    ;(byChannel[m.channel_id] ||= []).push({ id: m.id, userId: m.user_id, text: m.body, at: new Date(m.created_at).getTime(), reads: readsByMsg[m.id] || [], reactions: (reactsByMsg[m.id] || []).sort((a, b) => a.at - b.at) })
+  })
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    ownerId: row.owner_id,
+    myRole: members.find((m) => m.user_id === uid)?.role || null,
+    myPerms: members.find((m) => m.user_id === uid)?.perms || {},
+    members: members.map((m) => ({ userId: m.user_id, role: m.role, perms: m.perms || {}, status: 'active', joinedAt: m.joined_at })),
+    channels: channels.map((c) => ({ id: c.id, name: c.name, topic: c.topic, private: c.is_private, messages: byChannel[c.id] || [] })),
+    tasks: tasks.map((t) => ({
+      id: t.id, title: t.title, desc: t.description, assigneeId: t.assignee_id, status: t.status,
+      priority: t.priority, start: t.start_date || '', due: t.due_date || '', createdBy: t.created_by,
+    })),
+  }
+}
+
+const must = ({ data, error }) => {
+  if (error) throw error
+  return data
+}
+
+const friendly = (e) => {
+  const msg = e?.message || String(e)
+  if (/channels_workspace_id_name_key/.test(msg)) return 'A channel with that name already exists.'
+  if (/row-level security|permission denied/i.test(msg)) return 'You don’t have permission to do that.'
+  return msg
+}
+
+const Ctx = createContext(null)
+
+export function StoreProvider({ children }) {
+  const [session, setSession] = useState(undefined) // undefined = still checking
+  const [me, setMe] = useState(null)
+  const [users, setUsers] = useState({})
+  const [workspaces, setWorkspaces] = useState([])
+  const [activeWorkspaceId, setActiveId] = useState(() => {
+    try { return localStorage.getItem('hq:active') } catch { return null }
+  })
+  const [active, setActive] = useState(null)
+  const [team, setTeam] = useState([]) // owner only: every teammate across your workspaces
+  const [loaded, setLoaded] = useState(false)
+  const [toast, setToast] = useState(null)
+  const uid = session?.user?.id
+  const activeRef = useRef(activeWorkspaceId)
+  activeRef.current = activeWorkspaceId
+
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 3200)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  useEffect(() => {
+    try { activeWorkspaceId ? localStorage.setItem('hq:active', activeWorkspaceId) : localStorage.removeItem('hq:active') } catch { /* ignore */ }
+  }, [activeWorkspaceId])
+
+  /* ---------- auth ---------- */
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setSession(data.session))
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => setSession(s))
+    return () => sub.subscription.unsubscribe()
+  }, [])
+
+  /* ---------- loaders ---------- */
+  const loadWorkspaces = useCallback(async () => {
+    const rows = must(await supabase
+      .from('workspaces')
+      .select('id, name, description, owner_id, created_at, workspace_members(count)')
+      .order('created_at'))
+    const list = rows.map((r) => ({ id: r.id, name: r.name, memberCount: r.workspace_members?.[0]?.count ?? 0 }))
+    setWorkspaces(list)
+    return list
+  }, [])
+
+  // owner: everyone who shares any of your workspaces (to add them to another one)
+  const loadTeam = useCallback(async () => {
+    const rows = must(await supabase.from('profiles').select(PROFILE_COLS).neq('id', uid).order('full_name'))
+    setTeam(rows.map(profileToUser))
+  }, [uid])
+
+  const loadActive = useCallback(async (id) => {
+    if (!id || !uid) return setActive(null)
+    const [ws, members, channels, messages, tasks, reads, reactions] = await Promise.all([
+      supabase.from('workspaces').select('id, name, description, owner_id').eq('id', id).maybeSingle(),
+      supabase.from('workspace_members').select(`user_id, role, perms, joined_at, profile:profiles(${PROFILE_COLS})`).eq('workspace_id', id).order('joined_at'),
+      supabase.from('channels').select('id, name, topic, is_private, created_at').eq('workspace_id', id).order('created_at'),
+      supabase.from('messages').select('id, channel_id, user_id, body, created_at').eq('workspace_id', id).order('created_at', { ascending: false }).limit(500),
+      supabase.from('tasks').select('*').eq('workspace_id', id).order('created_at'),
+      supabase.from('message_reads').select('message_id, user_id, seen_at').eq('workspace_id', id).order('seen_at', { ascending: false }).limit(10000),
+      supabase.from('message_reactions').select('message_id, user_id, emoji, created_at').eq('workspace_id', id).limit(10000),
+    ].map((p) => p.then(must)))
+    if (activeRef.current !== id) return // user switched meanwhile
+    if (!ws) { setActive(null); return }
+    setUsers((u) => {
+      const next = { ...u }
+      members.forEach((m) => m.profile && (next[m.profile.id] = profileToUser(m.profile)))
+      return next
+    })
+    setActive(toWorkspace(ws, uid, { members, channels, messages, tasks, reads, reactions }))
+  }, [uid])
+
+  // after sign-in: profile, workspace list, (owner) team list
+  useEffect(() => {
+    if (!uid) { setMe(null); setWorkspaces([]); setActive(null); setLoaded(false); return }
+    let cancelled = false
+    ;(async () => {
+      try {
+        const profile = must(await supabase.from('profiles').select(PROFILE_COLS).eq('id', uid).single())
+        if (cancelled) return
+        const user = profileToUser(profile)
+        setMe(user)
+        setUsers((u) => ({ ...u, [user.id]: user }))
+        const list = await loadWorkspaces()
+        if (user.isOwner) await loadTeam()
+        if (!list.some((w) => w.id === activeRef.current)) setActiveId(list[0]?.id || null)
+      } catch (e) {
+        setToast(friendly(e))
+      } finally {
+        if (!cancelled) setLoaded(true)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [uid, loadWorkspaces, loadTeam])
+
+  // load + subscribe to the active workspace
+  useEffect(() => {
+    if (!uid || !activeWorkspaceId) { setActive(null); return }
+    loadActive(activeWorkspaceId).catch((e) => setToast(friendly(e)))
+    let timer
+    const reload = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => loadActive(activeWorkspaceId).catch(() => {}), 150)
+    }
+    const filter = `workspace_id=eq.${activeWorkspaceId}`
+    const channel = supabase.channel(`ws:${activeWorkspaceId}`)
+    ;['messages', 'message_reads', 'message_reactions', 'tasks', 'channels', 'workspace_members'].forEach((table) =>
+      channel.on('postgres_changes', { event: '*', schema: 'public', table, filter }, reload)
+    )
+    channel.on('postgres_changes', { event: '*', schema: 'public', table: 'workspaces', filter: `id=eq.${activeWorkspaceId}` }, () => {
+      reload()
+      loadWorkspaces().catch(() => {})
+    })
+    channel.subscribe()
+    return () => { clearTimeout(timer); supabase.removeChannel(channel) }
+  }, [uid, activeWorkspaceId, loadActive, loadWorkspaces])
+
+  /* ---------- actions ---------- */
+  const perform = async (a) => {
+    const wsId = a.wsId
+    const refresh = () => loadActive(wsId || activeRef.current)
+    switch (a.type) {
+      case 'selectWorkspace':
+        if (a.id === activeRef.current) return true // already open: don't blank it out
+        setActive(null)
+        setActiveId(a.id)
+        return true
+
+      case 'createWorkspace': {
+        const id = must(await supabase.rpc('create_workspace', { p_name: a.name, p_description: a.description || '' }))
+        await loadWorkspaces()
+        setActive(null)
+        setActiveId(id)
+        return id
+      }
+
+      case 'updateWorkspace':
+        must(await supabase.from('workspaces').update(a.patch).eq('id', wsId))
+        await Promise.all([refresh(), loadWorkspaces()])
+        return true
+
+      case 'deleteWorkspace': {
+        must(await supabase.from('workspaces').delete().eq('id', wsId))
+        const list = await loadWorkspaces()
+        setActive(null)
+        setActiveId(list[0]?.id || null)
+        return true
+      }
+
+      case 'createMember': {
+        const r = await callMemberFn({ action: 'create', workspaceId: wsId, email: a.email, password: a.password, fullName: a.fullName, perms: a.perms })
+        await Promise.all([refresh(), loadWorkspaces(), loadTeam()])
+        return r
+      }
+
+      case 'addMember':
+        await callMemberFn({ action: 'add', workspaceId: wsId, userId: a.userId, perms: a.perms })
+        await Promise.all([refresh(), loadWorkspaces()])
+        return true
+
+      case 'setPassword':
+        await callMemberFn({ action: 'password', userId: a.userId, password: a.password })
+        return true
+
+      case 'setPerms':
+        must(await supabase.from('workspace_members').update({ perms: a.perms }).eq('workspace_id', wsId).eq('user_id', a.userId))
+        await refresh()
+        return true
+
+      case 'setOwner':
+        must(await supabase.rpc('set_member_owner', { p_ws: wsId, p_user: a.userId, p_owner: a.owner }))
+        await refresh()
+        return true
+
+      case 'removeMember':
+        if (a.userId !== uid) await callMemberFn({ action: 'remove', workspaceId: wsId, userId: a.userId })
+        else must(await supabase.from('workspace_members').delete().eq('workspace_id', wsId).eq('user_id', a.userId))
+        if (me?.isOwner) await loadTeam()
+        if (a.userId === uid) {
+          const list = await loadWorkspaces()
+          setActive(null)
+          setActiveId(list[0]?.id || null)
+        } else {
+          await Promise.all([refresh(), loadWorkspaces()])
+        }
+        return true
+
+      case 'createChannel': {
+        const row = must(await supabase.from('channels')
+          .insert({ workspace_id: wsId, name: a.name, topic: a.topic || '', is_private: !!a.private, created_by: uid })
+          .select('id').single())
+        await refresh()
+        return row.id
+      }
+
+      case 'deleteChannel':
+        must(await supabase.from('channels').delete().eq('id', a.channelId))
+        await refresh()
+        return true
+
+      case 'postMessage':
+        must(await supabase.from('messages').insert({ workspace_id: wsId, channel_id: a.channelId, user_id: uid, body: a.text }))
+        await refresh()
+        return true
+
+      case 'react': {
+        // optimistic: show the change straight away, then confirm with the server
+        const me = uid
+        setActive((w) => w && {
+          ...w,
+          channels: w.channels.map((c) => ({
+            ...c,
+            messages: c.messages.map((m) => {
+              if (m.id !== a.messageId) return m
+              const cur = m.reactions.find((r) => r.userId === me)
+              const rest = m.reactions.filter((r) => r.userId !== me)
+              return { ...m, reactions: cur?.emoji === a.emoji ? rest : [...rest, { userId: me, emoji: a.emoji, at: Date.now() }] }
+            }),
+          })),
+        })
+        try {
+          const { error } = await supabase.rpc('react_to_message', { p_message: a.messageId, p_emoji: a.emoji })
+          if (error) throw error
+        } finally {
+          await refresh()
+        }
+        return true
+      }
+
+      case 'markRead': {
+        const { data: n, error } = await supabase.rpc('mark_channel_read', { p_channel: a.channelId })
+        if (error) return null // quiet: read receipts are best-effort
+        if (n > 0) await refresh()
+        return n
+      }
+
+      case 'renameChannel': {
+        const { data, error } = await supabase.rpc('rename_channel', { p_channel: a.channelId, p_name: a.name })
+        if (error) throw error
+        await refresh()
+        return data
+      }
+
+      case 'deleteMessage': {
+        const rows = must(await supabase.from('messages').delete().eq('id', a.messageId).select('id'))
+        await refresh()
+        if (!rows?.length) throw new Error('You can only delete your own messages, within 5 hours of sending.')
+        return true
+      }
+
+      case 'saveTask': {
+        const t = a.task
+        const row = {
+          title: t.title, description: t.desc || '', assignee_id: t.assigneeId || null, status: t.status,
+          priority: t.priority, start_date: t.start || null, due_date: t.due || null,
+        }
+        if (t.id) must(await supabase.from('tasks').update(row).eq('id', t.id))
+        else must(await supabase.from('tasks').insert({ ...row, workspace_id: wsId, created_by: uid }))
+        await refresh()
+        return true
+      }
+
+      case 'moveTask':
+        // optimistic so drag-and-drop feels instant
+        setActive((w) => w && { ...w, tasks: w.tasks.map((t) => (t.id === a.taskId ? { ...t, status: a.status } : t)) })
+        try {
+          const { data, error } = await supabase.from('tasks').update({ status: a.status }).eq('id', a.taskId).select('id')
+          if (error) throw error
+          if (!data?.length) throw new Error('You don’t have permission to change task status.')
+        } finally {
+          await refresh()
+        }
+        return true
+
+      case 'deleteTask':
+        must(await supabase.from('tasks').delete().eq('id', a.taskId))
+        await refresh()
+        return true
+
+      case 'signOut':
+        await supabase.auth.signOut()
+        setActiveId(null)
+        return true
+
+      default:
+        throw new Error(`Unknown action ${a.type}`)
+    }
+  }
+
+  const dispatch = async (a) => {
+    try {
+      return await perform(a)
+    } catch (e) {
+      setToast(friendly(e))
+      return null
+    }
+  }
+
+  const state = { session, me, users, workspaces, activeWorkspaceId, team, loaded }
+  return (
+    <Ctx.Provider value={{ state, dispatch, active, say: setToast }}>
+      {children}
+      {toast && <div className="toast" role="status">{toast}</div>}
+    </Ctx.Provider>
+  )
+}
+
+export const useStore = () => useContext(Ctx)
+export const useWorkspace = () => useContext(Ctx).active
