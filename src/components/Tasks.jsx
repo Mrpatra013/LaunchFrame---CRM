@@ -3,7 +3,7 @@ import { PRIORITIES, STATUSES, can, canEditTask, useStore } from '../store.jsx'
 import { Avatar, CAN_AUTOFOCUS, EmojiPicker, Modal, dueInfo, fmtTime, insertAtCursor, Linkify, splitLinks } from './ui.jsx'
 import { IconArrowUpRight, IconPlay, IconPlus, IconSmile } from './Icons.jsx'
 
-/** Only the assigned teammate gets a Start button, while the task is still To do. */
+/** Only the assigned teammate gets a Go (start) button, while the task is still To do. */
 const canStart = (t, me) => t.status === 'todo' && !!t.assigneeId && t.assigneeId === me
 
 function StartButton({ onStart, className = '' }) {
@@ -11,7 +11,7 @@ function StartButton({ onStart, className = '' }) {
   return (
     <button type="button" className={`btn start-btn sm ${className}`} disabled={busy}
       onClick={async (e) => { e.stopPropagation(); setBusy(true); await onStart(); setBusy(false) }}>
-      <IconPlay size={12} />{busy ? 'Starting…' : 'Start'}
+      <IconPlay size={10} />{busy ? '…' : 'Go'}
     </button>
   )
 }
@@ -145,11 +145,13 @@ function TaskCard({ t, user, dragging, movable, onStart, onDragStart, onDragEnd,
       onDragEnd={onDragEnd}
       onClick={onOpen}
     >
-      <h4>{t.title}</h4>
+      <div className="tcard-top">
+        <h4>{t.title}</h4>
+        {onStart && <StartButton className="go-pill" onStart={onStart} />}
+      </div>
       <span className={`chip p-${t.priority}`}>{t.priority}</span>
       {user && <span className="tcard-who">{user.name}</span>}
       {started && t.status === 'doing' && <span className="tcard-started"><IconPlay size={9} />{started}</span>}
-      {onStart && <StartButton className="in-card" onStart={onStart} />}
       <div className="foot">
         <span className={`due ${d.cls}`}>{d.label}</span>
         <Avatar user={user} size="sm" />
@@ -214,7 +216,7 @@ export function TaskModal({ ws, task, onClose }) {
     >
       {!isNew && canStart(task, me) && (
         <div className="start-banner">
-          <div><b>This task is yours.</b><span>Press Start when you begin. It moves to In progress so the founder can see you’re on it.</span></div>
+          <div><b>This task is yours.</b><span>Press Go when you begin. It moves to In progress so the founder can see you’re on it.</span></div>
           <StartButton onStart={async () => { if (await dispatch({ type: 'startTask', wsId: ws.id, taskId: task.id })) onClose() }} />
         </div>
       )}

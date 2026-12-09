@@ -741,3 +741,14 @@ fieldset { width: 100%; min-width: 0; max-width: 100%; }
 .start-banner span { font-size: 13px; color: var(--ink-2); }
 .started-note { display: flex; align-items: center; gap: 6px; margin: 0; font: 500 12px var(--mono); color: var(--blue); }
 @media (max-width: 480px) { .start-banner { flex-direction: column; align-items: stretch; } .start-banner .start-btn { justify-content: center; } }
+
+/* Go pill: small, top-right of the task card */
+.tcard-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.tcard-top h4 { flex: 1; min-width: 0; }
+.btn.start-btn.go-pill { flex: none; height: auto; min-height: 0; padding: 4px 10px 4px 8px; border-radius: 99px; gap: 4px; font: 700 11px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; box-shadow: 0 2px 6px rgba(31, 55, 240, .25); }
+.btn.start-btn.go-pill:active { transform: scale(.95); }
+@media (max-width: 640px) {
+  .tcard-top { grid-column: 1 / -1; }
+  .tcard-top h4 { grid-column: auto; }
+  .btn.start-btn.go-pill { padding: 6px 12px 6px 10px; font-size: 12px; }
+}

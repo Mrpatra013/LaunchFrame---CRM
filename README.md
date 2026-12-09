@@ -26,8 +26,8 @@ Workspaces, teammates with roles and permissions, channels for chat, and tasks w
 
 ## Start button (task workflow)
 
-- When a task is in **To do**, its assigned teammate sees a blue **▶ Start** button on the card, in the list and in the task dialog. Nobody else gets it, the founder included.
-- Start moves the task to **In progress** and records the time (shown as "Started 16:28" on the card and "Started … by …" in the dialog). It works even for teammates whose tasks are otherwise view only.
+- When a task is in **To do**, its assigned teammate sees a small blue **▶ GO** pill at the top-right of the card, in the list and in the task dialog. Nobody else gets it, the founder included.
+- Go moves the task to **In progress** and records the time (shown as "Started 16:28" on the card and "Started … by …" in the dialog). It works even for teammates whose tasks are otherwise view only.
 - The founder then moves it to **Review** after the work is submitted, then **Done**. Moving a task back to To do clears the start time.
 - The database enforces it: `start_task()` only works for the assignee, and the start time can't be edited by hand.
 
