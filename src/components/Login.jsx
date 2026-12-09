@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { getRemember, loginEmail, setRemember, supabase } from '../lib/supabase.js'
 import { IconArrowRight } from './Icons.jsx'
+import { CAN_AUTOFOCUS } from './ui.jsx'
 
 export default function Login() {
   const [id, setId] = useState('')
@@ -50,7 +51,7 @@ export default function Login() {
           <div className="field">
             <label htmlFor="id">Email</label>
             <input id="id" className="input" value={id} onChange={(e) => setId(e.target.value)}
-              placeholder="you@example.com" type="email" autoComplete="email" autoCapitalize="none" spellCheck={false} autoFocus />
+              placeholder="you@example.com" type="email" autoComplete="email" autoCapitalize="none" spellCheck={false} autoFocus={CAN_AUTOFOCUS} />
           </div>
           <div className="field">
             <label htmlFor="p">Password</label>

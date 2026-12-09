@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { can, roleTag, unseenIn, useStore } from '../store.jsx'
-import { Avatar, EmojiPicker, Linkify, Modal, QUICK_REACTIONS, fmtTime, insertAtCursor, useConfirm } from './ui.jsx'
+import { Avatar, CAN_AUTOFOCUS, EmojiPicker, Linkify, Modal, QUICK_REACTIONS, fmtTime, insertAtCursor, useConfirm } from './ui.jsx'
 import { IconCheck, IconChecks, IconHash, IconLock, IconMoreVertical, IconPlus, IconSmile } from './Icons.jsx'
 
 /** Teammates can delete their own messages for this long; the owner can delete any message, any time. */
@@ -371,7 +371,7 @@ function RenameChannel({ ws, channel, onClose, onSave }) {
         <button className="btn blue" onClick={submit} disabled={!slug || taken || unchanged || busy}>{busy ? 'Saving…' : 'Rename'}</button></>}>
       <div className="field">
         <label>New name</label>
-        <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} maxLength={60} />
+        <input className="input" autoFocus={CAN_AUTOFOCUS} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} maxLength={60} />
         {slug && !unchanged && <span className="mono muted" style={{ fontSize: 12 }}>{taken ? `#${slug} already exists` : `Will be #${slug}`}</span>}
       </div>
       <p className="muted" style={{ margin: 0, fontSize: 13 }}>Messages stay as they are. Everyone sees the new name right away.</p>
@@ -394,7 +394,7 @@ function NewChannel({ ws, onClose, onCreate }) {
     >
       <div className="field">
         <label>Name</label>
-        <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} placeholder="e.g. client-nova, design-crit" />
+        <input className="input" autoFocus={CAN_AUTOFOCUS} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} placeholder="e.g. client-nova, design-crit" />
         {slug && <span className="mono muted" style={{ fontSize: 12 }}>{taken ? `#${slug} already exists` : `Will be #${slug}`}</span>}
       </div>
       <div className="field">

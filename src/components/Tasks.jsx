@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { PRIORITIES, STATUSES, can, canEditTask, useStore } from '../store.jsx'
-import { Avatar, EmojiPicker, Modal, dueInfo, insertAtCursor, Linkify, splitLinks } from './ui.jsx'
+import { Avatar, CAN_AUTOFOCUS, EmojiPicker, Modal, dueInfo, insertAtCursor, Linkify, splitLinks } from './ui.jsx'
 import { IconArrowUpRight, IconPlus, IconSmile } from './Icons.jsx'
 
 export default function Tasks({ ws }) {
@@ -194,7 +194,7 @@ export function TaskModal({ ws, task, onClose }) {
       <fieldset disabled={!editable} style={{ border: 0, padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div className="field">
         <label>Title</label>
-        <input className="input" autoFocus value={f.title} onChange={set('title')} onKeyDown={(e) => e.key === 'Enter' && save()} placeholder="What needs doing?" />
+        <input className="input" autoFocus={CAN_AUTOFOCUS && editable} value={f.title} onChange={set('title')} onKeyDown={(e) => e.key === 'Enter' && save()} placeholder="What needs doing?" />
       </div>
       <div className="field">
         <div className="details-label">

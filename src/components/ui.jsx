@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { initials } from '../store.jsx'
 import { IconX } from './Icons.jsx'
 
+export const CAN_AUTOFOCUS = typeof window !== 'undefined' && !window.matchMedia?.('(pointer: coarse)').matches
+
 const ALTS = ['', 'alt1', 'alt2', 'alt3']
 const hash = (s = '') => [...s].reduce((a, c) => a + c.charCodeAt(0), 0)
 

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { DEFAULT_PERMS, PERMISSIONS, roleTag, useStore } from '../store.jsx'
-import { Avatar, Modal, useConfirm } from './ui.jsx'
+import { Avatar, CAN_AUTOFOCUS, Modal, useConfirm } from './ui.jsx'
 import { IconPencil, IconPlus, IconRefresh, IconStar } from './Icons.jsx'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
@@ -226,7 +226,7 @@ function AddTeammate({ ws, others, onClose, say }) {
         <>
           <div className="field">
             <label>Name</label>
-            <input className="input" autoFocus value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Shown in chat and on tasks" maxLength={80} />
+            <input className="input" autoFocus={CAN_AUTOFOCUS} value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Shown in chat and on tasks" maxLength={80} />
           </div>
           <div className="field">
             <label>Email</label>

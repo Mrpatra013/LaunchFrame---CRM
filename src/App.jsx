@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { can, unseenTotal, useStore, useWorkspace } from './store.jsx'
 import Login from './components/Login.jsx'
-import { Avatar, Modal } from './components/ui.jsx'
+import { Avatar, CAN_AUTOFOCUS, Modal } from './components/ui.jsx'
 import { IconArrowRight, IconLogOut, IconMenu, IconPlus, IconX } from './components/Icons.jsx'
 import Overview from './components/Overview.jsx'
 import Members from './components/Members.jsx'
@@ -194,7 +194,7 @@ function CreateWorkspace({ onClose, onDone }) {
       <form onSubmit={submit} style={{ display: 'contents' }}>
         <div className="field">
           <label>Name</label>
-          <input className="input" autoFocus maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Nova Rebrand, Social Team, Dev Squad" />
+          <input className="input" autoFocus={CAN_AUTOFOCUS} maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Nova Rebrand, Social Team, Dev Squad" />
         </div>
         <div className="field">
           <label>What is it for?</label>
