@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { lastSeenLabel, unreadDms, useStore } from '../store.jsx'
+import { inboxPeopleIds, lastSeenLabel, unreadDms, useStore } from '../store.jsx'
 import { Avatar, EmojiPicker, Linkify, fmtTime, insertAtCursor, useConfirm } from './ui.jsx'
 import { IconArrowLeft, IconCheck, IconChecks, IconLock, IconMoreVertical, IconSearch, IconSmile } from './Icons.jsx'
 
@@ -22,7 +22,7 @@ const dayLabel = (ms) => {
 }
 
 /** Private one-to-one messages. Only the two people in a conversation can read it. */
-export default function Inbox() {
+export default function Inbox({ ws }) {
   const { state, dispatch, online } = useStore()
   const me = state.me.id
   const [withId, setWithId] = useState(null) // the person whose conversation is open
@@ -31,6 +31,7 @@ export default function Inbox() {
   const [menuFor, setMenuFor] = useState(null)
   const [emoji, setEmoji] = useState(false)
   const [editing, setEditing] = useState(null) // your message being edited in the composer
+  const [replyTo, setReplyTo] = useState(null) // message being replied to
   const [confirmNode, ask] = useConfirm()
   const composerRef = useRef(null)
   const endRef = useRef(null)
@@ -39,13 +40,18 @@ export default function Inbox() {
   const people = useMemo(() => {
     const last = {}
     state.dms.forEach((d) => { const other = d.from === me ? d.to : d.from; last[other] = d })
+    const allowed = inboxPeopleIds(ws, me) // only this workspace's members
     return state.contacts
+      .filter((u) => allowed.has(u.id))
       .map((u) => ({ user: u, last: last[u.id] || null, unread: unreadDms(state.dms, me, u.id) }))
       .sort((a, b) => (b.last?.at || 0) - (a.last?.at || 0) || a.user.name.localeCompare(b.user.name))
-  }, [state.contacts, state.dms, me])
+  }, [state.contacts, state.dms, me, ws])
   const shown = query.trim()
     ? people.filter((p) => `${p.user.name} ${p.user.email || ''} ${p.user.username || ''}`.toLowerCase().includes(query.trim().toLowerCase()))
     : people
+
+  // switching to a workspace they're not in closes their conversation
+  useEffect(() => { if (withId && !inboxPeopleIds(ws, me).has(withId)) setWithId(null) }, [ws?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const other = withId && (state.users[withId] || state.contacts.find((u) => u.id === withId))
   const thread = useMemo(
@@ -91,15 +97,30 @@ export default function Inbox() {
 
   const open = (id) => { setWithId(id); setText(''); setMenuFor(null); setEmoji(false) }
 
+  const focusComposer = () => requestAnimationFrame(() => { const el = composerRef.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) } })
+  const startReply = (d) => {
+    setMenuFor(null)
+    if (editing) { setEditing(null); setText('') }
+    setReplyTo(d)
+    focusComposer()
+  }
+  const jumpTo = (id) => {
+    const el = document.getElementById(`d-${id}`)
+    if (!el) return
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash')
+  }
+  const whoName = (id) => (id === me ? 'You' : (state.users[id] || state.contacts.find((u) => u.id === id))?.name || 'Them')
   const startEdit = (d) => {
     setMenuFor(null)
+    setReplyTo(null)
     setEditing(d)
     setText(d.text)
     requestAnimationFrame(() => { const el = composerRef.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) } })
   }
   const cancelEdit = () => { setEditing(null); setText('') }
   // switching conversation cancels an edit in progress
-  useEffect(() => { setEditing((e) => (e ? null : e)) }, [withId])
+  useEffect(() => { setEditing((e) => (e ? null : e)); setReplyTo(null) }, [withId])
 
   const send = async (e) => {
     e?.preventDefault()
@@ -116,8 +137,10 @@ export default function Inbox() {
     }
     setText('')
     setDivider({ withId, id: null, count: 0 })
-    const ok = await dispatch({ type: 'sendDm', to: withId, text: body })
-    if (!ok) setText(body)
+    const reply = replyTo
+    setReplyTo(null)
+    const ok = await dispatch({ type: 'sendDm', to: withId, text: body, replyTo: reply?.id })
+    if (!ok) { setText(body); setReplyTo(reply) }
   }
 
   const remove = async (d) => {
@@ -189,21 +212,23 @@ export default function Inbox() {
               const newDay = i === 0 || new Date(thread[i - 1].at).toDateString() !== new Date(d.at).toDateString()
               const canDelete = mine && now - d.at < DELETE_WINDOW_MS
               const canEdit = mine && now - d.at < EDIT_WINDOW_MS
+              const quoted = d.replyTo && thread.find((x) => x.id === d.replyTo)
               return (
                 <Fragment key={d.id}>
                   {newDay && <div className="day-sep"><span>{dayLabel(d.at)}</span></div>}
                   {divider?.withId === withId && divider.id === d.id && (
                     <div className="new-divider" role="separator"><span>{divider.count} new message{divider.count === 1 ? '' : 's'}</span></div>
                   )}
-                  <div className={`msg ${mine ? 'mine' : 'theirs'} ${editing?.id === d.id ? 'editing' : ''} ${menuFor === d.id ? 'menu-open' : ''} ${i < 2 ? 'near-top' : ''}`}>
+                  <div id={`d-${d.id}`} className={`msg ${mine ? 'mine' : 'theirs'} ${editing?.id === d.id ? 'editing' : ''} ${menuFor === d.id ? 'menu-open' : ''} ${i < 2 ? 'near-top' : ''}`}>
                     <div className="bubble">
-                      {(canDelete || canEdit) && (
+                      {true && (
                         <div className="meta">
                           <span className="msg-menu">
                             <button className="msg-dots" aria-label="Message options" aria-haspopup="menu" aria-expanded={menuFor === d.id}
                               onClick={() => setMenuFor(menuFor === d.id ? null : d.id)}><IconMoreVertical size={15} /></button>
                             {menuFor === d.id && (
-                              <div className={`menu right ${i >= thread.length - 2 && thread.length > 2 ? 'up' : ''}`} role="menu">
+                              <div className={`menu ${mine ? 'right' : ''} ${i >= thread.length - 2 && thread.length > 2 ? 'up' : ''}`} role="menu">
+                                <button role="menuitem" onClick={() => startReply(d)}>Reply</button>
                                 {canEdit && <button role="menuitem" onClick={() => startEdit(d)}>Edit</button>}
                                 {canDelete && <button role="menuitem" className="danger" onClick={() => remove(d)}>Delete</button>}
                               </div>
@@ -211,6 +236,13 @@ export default function Inbox() {
                           </span>
                         </div>
                       )}
+                      {quoted && (
+                        <button type="button" className="quote" onClick={() => jumpTo(quoted.id)}>
+                          <b>{whoName(quoted.from)}</b>
+                          <span>{quoted.text}</span>
+                        </button>
+                      )}
+                      {d.replyTo && !quoted && <div className="quote"><span>Replying to an earlier message</span></div>}
                       <p><Linkify text={d.text} /></p>
                       <div className="stamp">
                         {d.editedAt && <span className="edited">edited</span>}
@@ -229,6 +261,12 @@ export default function Inbox() {
           </div>
 
           <div className="composer">
+            {replyTo && !editing && (
+              <div className="edit-bar reply-bar">
+                <span><b>Replying to {replyTo.from === me ? 'yourself' : whoName(replyTo.from)}</b>{replyTo.text}</span>
+                <button type="button" className="btn ghost sm" onClick={() => setReplyTo(null)}>Cancel</button>
+              </div>
+            )}
             {editing && (
               <div className="edit-bar">
                 <span><b>Editing message</b>{editing.text}</span>
@@ -242,7 +280,7 @@ export default function Inbox() {
               </span>
               <textarea ref={composerRef} rows={1} value={text} maxLength={4000}
                 onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) send(e); else if (e.key === 'Escape' && editing) cancelEdit() }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) send(e); else if (e.key === 'Escape') { if (editing) cancelEdit(); else setReplyTo(null) } }}
                 placeholder={`Message ${other.name}`} />
               <button className="btn blue sm" type="submit" disabled={!text.trim()}>{editing ? 'Save' : 'Send'}</button>
             </form>

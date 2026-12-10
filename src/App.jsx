@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { can, unreadDms, unseenTotal, useStore, useWorkspace } from './store.jsx'
+import { can, unreadDmsIn, unseenTotal, useStore, useWorkspace } from './store.jsx'
 import Login from './components/Login.jsx'
 import { Avatar, CAN_AUTOFOCUS, Modal } from './components/ui.jsx'
 import { IconArrowRight, IconBell, IconLogOut, IconMenu, IconPlus, IconX } from './components/Icons.jsx'
@@ -124,8 +124,8 @@ function Shell() {
                     {t.label}
                     {t.key === 'channels' && unseenTotal(ws, state.me.id) > 0
                       ? <span className="unread-ct" title="Unread messages">{unseenTotal(ws, state.me.id)}</span>
-                      : t.key === 'inbox' && unreadDms(state.dms, state.me.id) > 0
-                        ? <span className="unread-ct" title="Unread private messages">{unreadDms(state.dms, state.me.id)}</span>
+                      : t.key === 'inbox' && unreadDmsIn(ws, state.dms, state.me.id) > 0
+                        ? <span className="unread-ct" title="Unread private messages">{unreadDmsIn(ws, state.dms, state.me.id)}</span>
                         : t.count && <span className="n">{t.count(ws)}</span>}
                   </button>
                 ))}
@@ -134,7 +134,7 @@ function Shell() {
 
             {tab === 'overview' && <div key={tab} className="view"><Overview ws={ws} go={go} /></div>}
             {tab === 'channels' && <div key={tab} className="view flush"><Channels ws={ws} /></div>}
-            {tab === 'inbox' && <div key={tab} className="view flush"><Inbox /></div>}
+            {tab === 'inbox' && <div key={tab} className="view flush"><Inbox ws={ws} /></div>}
             {tab === 'tasks' && <div key={tab} className="view"><Tasks ws={ws} /></div>}
             {tab === 'timeline' && <div key={tab} className="view"><Timeline ws={ws} /></div>}
             {tab === 'members' && <div key={tab} className="view"><Members ws={ws} /></div>}

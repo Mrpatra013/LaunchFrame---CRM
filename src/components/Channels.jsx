@@ -23,6 +23,7 @@ export default function Channels({ ws }) {
   const composerRef = useRef(null)
   const [infoFor, setInfoFor] = useState(null) // message shown in the Info panel
   const [editing, setEditing] = useState(null) // your message being edited in the composer
+  const [replyTo, setReplyTo] = useState(null) // message being replied to
   const [renaming, setRenaming] = useState(false)
   const [chanMenu, setChanMenu] = useState(false) // channel ⋮ menu (Rename / Delete)
   // "New messages" divider: the first message you hadn't seen when you opened the channel.
@@ -99,15 +100,30 @@ export default function Channels({ ws }) {
 
   const react = (messageId, emoji) => { setReactFor(null); dispatch({ type: 'react', wsId: ws.id, messageId, emoji }) }
 
+  const focusComposer = () => requestAnimationFrame(() => { const el = composerRef.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) } })
+  const startReply = (m) => {
+    setMenuFor(null)
+    if (editing) { setEditing(null); setText('') }
+    setReplyTo(m)
+    focusComposer()
+  }
+  // tapping a quote scrolls to the original and flashes it
+  const jumpTo = (id) => {
+    const el = document.getElementById(`m-${id}`)
+    if (!el) return
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash')
+  }
   const startEdit = (m) => {
     setMenuFor(null)
+    setReplyTo(null)
     setEditing(m)
     setText(m.text)
     requestAnimationFrame(() => { const el = composerRef.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) } })
   }
   const cancelEdit = () => { setEditing(null); setText('') }
   // leaving the channel cancels an edit in progress
-  useEffect(() => { setEditing((e) => (e ? null : e)) }, [channel?.id])
+  useEffect(() => { setEditing((e) => (e ? null : e)); setReplyTo(null) }, [channel?.id])
 
   const send = async (e) => {
     e?.preventDefault()
@@ -124,8 +140,10 @@ export default function Channels({ ws }) {
     }
     setText('')
     setDivider({ channelId: channel.id, messageId: null, count: 0 }) // replying clears "New messages"
-    const ok = await dispatch({ type: 'postMessage', wsId: ws.id, channelId: channel.id, text: body })
-    if (!ok) setText(body)
+    const reply = replyTo
+    setReplyTo(null)
+    const ok = await dispatch({ type: 'postMessage', wsId: ws.id, channelId: channel.id, text: body, replyTo: reply?.id })
+    if (!ok) { setText(body); setReplyTo(reply) }
   }
 
   const deleteMessage = async (m) => {
@@ -199,7 +217,8 @@ export default function Channels({ ws }) {
               const mine = m.userId === me
               const others = audience.filter((a) => a.userId !== m.userId)
               const seen = m.reads.filter((r) => others.some((o) => o.userId === r.userId)).length
-              const showMenu = canInfo(m) || canDelete(m) || canEdit(m)
+              const showMenu = true // Reply is always there
+              const quoted = m.replyTo && channel.messages.find((x) => x.id === m.replyTo)
               const isFirstNew = divider?.channelId === channel.id && divider.messageId === m.id
               return (
                 <Fragment key={m.id}>
@@ -208,7 +227,7 @@ export default function Channels({ ws }) {
                     <span>{divider.count} new message{divider.count === 1 ? '' : 's'}</span>
                   </div>
                 )}
-                <div className={`msg ${mine ? 'mine' : 'theirs'} ${editing?.id === m.id ? 'editing' : ''} ${menuFor === m.id || reactFor?.id === m.id ? 'menu-open' : ''} ${m.reactions.length ? 'has-reacts' : ''} ${i < 2 ? 'near-top' : ''}`}>
+                <div id={`m-${m.id}`} className={`msg ${mine ? 'mine' : 'theirs'} ${editing?.id === m.id ? 'editing' : ''} ${menuFor === m.id || reactFor?.id === m.id ? 'menu-open' : ''} ${m.reactions.length ? 'has-reacts' : ''} ${i < 2 ? 'near-top' : ''}`}>
                   {!mine && <Avatar user={u} />}
                   <div className="bubble">
                     <div className="meta">
@@ -220,6 +239,7 @@ export default function Channels({ ws }) {
                             onClick={() => setMenuFor(menuFor === m.id ? null : m.id)}><IconMoreVertical size={15} /></button>
                           {menuFor === m.id && (
                             <div className={`menu ${mine ? 'right' : ''} ${i >= channel.messages.length - 2 && channel.messages.length > 2 ? 'up' : ''}`} role="menu">
+                              <button role="menuitem" onClick={() => startReply(m)}>Reply</button>
                               {canInfo(m) && <button role="menuitem" onClick={() => { setMenuFor(null); setInfoFor(m) }}>Info</button>}
                               {canEdit(m) && <button role="menuitem" onClick={() => startEdit(m)}>Edit</button>}
                               {canDelete(m) && <button role="menuitem" className="danger" onClick={() => deleteMessage(m)}>Delete</button>}
@@ -228,6 +248,13 @@ export default function Channels({ ws }) {
                         </span>
                       )}
                     </div>
+                    {quoted && (
+                      <button type="button" className="quote" onClick={() => jumpTo(quoted.id)}>
+                        <b>{quoted.userId === me ? 'You' : state.users[quoted.userId]?.name || 'Former member'}</b>
+                        <span>{quoted.text}</span>
+                      </button>
+                    )}
+                    {m.replyTo && !quoted && <div className="quote"><span>Replying to an earlier message</span></div>}
                     <p><Linkify text={m.text} /></p>
                     <div className="stamp">
                       {m.editedAt && <span className="edited">edited</span>}
@@ -262,6 +289,12 @@ export default function Channels({ ws }) {
           </div>
 
           <div className="composer">
+            {replyTo && !editing && (
+              <div className="edit-bar reply-bar">
+                <span><b>Replying to {replyTo.userId === me ? 'yourself' : state.users[replyTo.userId]?.name || 'Former member'}</b>{replyTo.text}</span>
+                <button type="button" className="btn ghost sm" onClick={() => setReplyTo(null)}>Cancel</button>
+              </div>
+            )}
             {editing && (
               <div className="edit-bar">
                 <span><b>Editing message</b>{editing.text}</span>
@@ -278,7 +311,7 @@ export default function Channels({ ws }) {
                 rows={1}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) send(e); else if (e.key === 'Escape' && editing) cancelEdit() }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) send(e); else if (e.key === 'Escape') { if (editing) cancelEdit(); else setReplyTo(null) } }}
                 placeholder={`Message #${channel.name}`}
               />
               <button className="btn blue sm" type="submit" disabled={!text.trim()}>{editing ? 'Save' : 'Send'}</button>
