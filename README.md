@@ -24,23 +24,21 @@ Workspaces, teammates with roles and permissions, channels for chat, and tasks w
    ```
 6. `npm install && npm run dev`, then open http://localhost:5180.
 
-## Online status and email notifications
+## Online status
 
 - **Dots:** every avatar has a green (online, app open) or grey (offline) dot, using Realtime presence. Hover for "Last seen 12 min ago"; Members and Inbox show it as text too.
-- **Emails and pings go only to people who are offline**: the moment the app is closed or switched away from it calls `go_away()`, so notifications start straight away. While it's on screen it calls `heartbeat()` every 20 s; if neither arrives for 90 s (app killed, no network), the person counts as offline too:
-  - channel message: everyone else who can read the channel
-  - private message: the recipient
-  - task assigned: the new assignee (not when you assign yourself)
-- At most one email per person per conversation every 15 minutes, unless they've been back online since (`notification_log`).
-- How it works: database triggers call the `notify` Edge Function through `pg_net` with just the row id; the function re-reads everything with the service role and sends through Gmail SMTP (port 465).
-- Setup: deploy `supabase/functions/notify` with **Verify JWT off**, fill `private.settings` (function URL + publishable key), and add the Edge Function secrets `GMAIL_USER` and `GMAIL_APP_PASSWORD` (a Google app password). Optional `APP_URL` adds an "Open LaunchFrame" button.
-- Username-only logins (no real email) don't get emails.
+- **Away for notifications:** the moment the app is closed or switched away from it calls `go_away()`; while on screen it calls `heartbeat()` every 20 s. No signal for 90 s (app killed, no network) also counts as offline.
 
 ## Phone push notifications
 
 - The bell in the sidebar footer opens **Phone notifications** → "Turn on for this device". Each person turns it on once on every phone or computer they use.
 - **iPhone:** works only after Safari → Share → **Add to Home Screen** (iOS 16.4+), then opening LaunchFrame from that icon. **Android:** works in Chrome directly.
-- Same events and rules as the emails (offline only, max one per conversation every 15 minutes). People with username-only logins get pings even though they get no email.
+- Who gets a ping, only when they're offline:
+  - channel message: everyone else who can read the channel
+  - private message: the recipient
+  - task assigned: the new assignee (not when you assign yourself)
+- At most one ping per person per conversation every 15 minutes, unless they've been back in the app since (`notification_log`).
+- Database triggers call the `notify` Edge Function through `pg_net` with just the row id (`0013_notifications.sql`). Deploy it with **Verify JWT off**. No email is sent (removed); the old `GMAIL_APP_PASSWORD` secret isn't used and can be deleted.
 - Tapping a notification opens the app. Signing out removes that device, so the next person on it doesn't get your pings.
 - How it works: the app is installable (`public/manifest.webmanifest`, icons, `public/sw.js` shows the notifications). Devices are saved with `save_push_subscription()` into `push_subscriptions` (server-only table). The `notify` function sends the pings with its own Web Push code (`supabase/functions/notify/webpush.ts`, standard encryption + VAPID, no outside library). The app's push keys are created automatically on first use and kept in `push_config`, which only the server can read.
 

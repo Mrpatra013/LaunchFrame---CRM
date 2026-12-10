@@ -65,7 +65,7 @@ export default function PushSettings({ onClose }) {
 
         {error && <p className="push-error">{error}</p>}
         {done && <p className="push-done">{done}</p>}
-        <p className="muted small">Turn it on separately on each phone or computer you use. Emails still come as a backup.</p>
+        <p className="muted small">Turn it on separately on each phone or computer you use.</p>
       </div>
     </Modal>
   )
