@@ -42,13 +42,15 @@ export const unseenIn = (channel, uid) =>
 export const unseenTotal = (ws, uid) => ws.channels.reduce((n, c) => n + unseenIn(c, uid), 0)
 
 /** Inbox: unread private messages sent to `uid` (all, or from one person). */
-export const unreadDms = (dms, uid, from) =>
-  dms.filter((d) => d.to === uid && !d.readAt && (!from || d.from === from)).length
+export const unreadDms = (dms, uid, from, wsId) =>
+  dms.filter((d) => d.to === uid && !d.readAt && (!from || d.from === from) && (!wsId || d.ws === wsId)).length
 
 /** People shown in a workspace's Inbox: that workspace's members (not everyone you work with elsewhere). */
 export const inboxPeopleIds = (ws, uid) => new Set((ws?.members || []).map((m) => m.userId).filter((id) => id !== uid))
 /** Unread private messages from this workspace's members. */
-export const unreadDmsIn = (ws, dms, uid) => { const ids = inboxPeopleIds(ws, uid); return dms.filter((d) => d.to === uid && !d.readAt && ids.has(d.from)).length }
+export const unreadDmsIn = (ws, dms, uid) => { const ids = inboxPeopleIds(ws, uid); return dms.filter((d) => d.ws === ws?.id && d.to === uid && !d.readAt && ids.has(d.from)).length }
+/** Private messages are per workspace: only the ones sent in this workspace. */
+export const dmsIn = (ws, dms) => dms.filter((d) => d.ws === ws?.id)
 
 /** "Last seen 5 min ago" style text for someone who's offline. */
 export const lastSeenLabel = (ms) => {
@@ -214,7 +216,7 @@ export function StoreProvider({ children }) {
     if (!uid) return
     const [people, rows] = await Promise.all([
       supabase.from('profiles').select(PROFILE_COLS).neq('id', uid).order('full_name'),
-      supabase.from('direct_messages').select('id, sender_id, recipient_id, body, created_at, read_at, edited_at, reply_to').order('created_at', { ascending: false }).limit(3000),
+      supabase.from('direct_messages').select('id, workspace_id, sender_id, recipient_id, body, created_at, read_at, edited_at, reply_to').order('created_at', { ascending: false }).limit(3000),
     ].map((p) => p.then(must)))
     const list = people.map(profileToUser)
     // last seen times (optional: the column arrives with migration 0013)
@@ -222,7 +224,7 @@ export function StoreProvider({ children }) {
     seen?.forEach((r) => { const u = list.find((x) => x.id === r.id); if (u) u.lastSeen = r.last_seen_at ? new Date(r.last_seen_at).getTime() : null })
     setContacts(list)
     setUsers((u) => { const next = { ...u }; list.forEach((x) => (next[x.id] = x)); return next })
-    setDms(rows.reverse().map((r) => ({ id: r.id, from: r.sender_id, to: r.recipient_id, text: r.body, at: new Date(r.created_at).getTime(), readAt: r.read_at ? new Date(r.read_at).getTime() : null, editedAt: r.edited_at ? new Date(r.edited_at).getTime() : null, replyTo: r.reply_to || null })))
+    setDms(rows.reverse().map((r) => ({ id: r.id, ws: r.workspace_id, from: r.sender_id, to: r.recipient_id, text: r.body, at: new Date(r.created_at).getTime(), readAt: r.read_at ? new Date(r.read_at).getTime() : null, editedAt: r.edited_at ? new Date(r.edited_at).getTime() : null, replyTo: r.reply_to || null })))
   }, [uid])
 
   // Online/offline: a live presence channel for the green dots, plus "here"/"away" for the
@@ -532,9 +534,9 @@ export function StoreProvider({ children }) {
         return true
 
       case 'sendDm': {
-        const row = must(await supabase.from('direct_messages').insert({ sender_id: uid, recipient_id: a.to, body: a.text, reply_to: a.replyTo || null })
+        const row = must(await supabase.from('direct_messages').insert({ workspace_id: a.wsId, sender_id: uid, recipient_id: a.to, body: a.text, reply_to: a.replyTo || null })
           .select('id, created_at').single())
-        setDms((d) => d.some((x) => x.id === row.id) ? d : [...d, { id: row.id, from: uid, to: a.to, text: a.text, at: new Date(row.created_at).getTime(), readAt: null, replyTo: a.replyTo || null }])
+        setDms((d) => d.some((x) => x.id === row.id) ? d : [...d, { id: row.id, ws: a.wsId, from: uid, to: a.to, text: a.text, at: new Date(row.created_at).getTime(), readAt: null, replyTo: a.replyTo || null }])
         return true
       }
 
@@ -557,9 +559,9 @@ export function StoreProvider({ children }) {
       }
 
       case 'markDmRead': {
-        const { data: n, error } = await supabase.rpc('mark_dm_read', { p_other: a.from })
+        const { data: n, error } = await supabase.rpc('mark_dm_read', { p_other: a.from, p_ws: a.wsId })
         if (error) return null // best-effort
-        if (n > 0) setDms((d) => d.map((x) => (x.from === a.from && x.to === uid && !x.readAt ? { ...x, readAt: Date.now() } : x)))
+        if (n > 0) setDms((d) => d.map((x) => (x.from === a.from && x.ws === a.wsId && x.to === uid && !x.readAt ? { ...x, readAt: Date.now() } : x)))
         return n
       }
 

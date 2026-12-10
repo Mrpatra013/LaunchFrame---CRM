@@ -9,7 +9,7 @@
 //
 // Who gets a ping
 //   message → everyone who can read that channel, except the sender
-//   dm      → the recipient
+//   dm      → the recipient (private chats are per workspace: 0019_dm_per_workspace.sql)
 //   task    → the new assignee (unless they assigned it to themselves)
 // …only if they turned notifications on for at least one device. People who are offline (app
 // closed or in the background, or silent for 90 s) get it now. People who look online wait in
@@ -95,10 +95,10 @@ Deno.serve(async (req) => {
       pings.push({ to: p, threadKey: `ch:${m.channel_id}`, title: `${nameOf(sender)} in #${ch?.name}`, body: clip(m.body) })
     }
   } else if (type === 'dm') {
-    const { data: d } = await admin.from('direct_messages').select('id, sender_id, recipient_id, body, created_at, read_at').eq('id', id).maybeSingle()
+    const { data: d } = await admin.from('direct_messages').select('id, workspace_id, sender_id, recipient_id, body, created_at, read_at').eq('id', id).maybeSingle()
     if (!d || d.read_at || !recent(d.created_at)) return json({ skipped: 'not found' })
     const [sender, recipient] = await Promise.all([profiles([d.sender_id]), profiles([d.recipient_id])])
-    if (recipient[0]) pings.push({ to: recipient[0], threadKey: `dm:${d.sender_id}`, title: nameOf(sender[0]), body: clip(d.body) })
+    if (recipient[0]) pings.push({ to: recipient[0], threadKey: `dm:${d.workspace_id}:${d.sender_id}`, title: nameOf(sender[0]), body: clip(d.body) })
   } else if (type === 'task') {
     const { data: t } = await admin.from('tasks').select('id, title, assignee_id, due_date').eq('id', id).maybeSingle()
     if (!t || !t.assignee_id) return json({ skipped: 'not found' }) // reassignments can be on old tasks; the 15-min guard still applies
@@ -195,14 +195,15 @@ async function unreadThreads(admin: Admin, uid: string): Promise<Thread[]> {
   }
 
   // private messages
-  const { data: dms } = await admin.from('direct_messages').select('sender_id, body, created_at')
+  const { data: dms } = await admin.from('direct_messages').select('workspace_id, sender_id, body, created_at')
     .eq('recipient_id', uid).is('read_at', null).gte('created_at', since).order('created_at', { ascending: false }).limit(300)
   await nameFor((dms ?? []).map((d: { sender_id: string }) => d.sender_id))
   const byDm = new Map<string, Thread>()
   for (const d of dms ?? []) {
-    const t = byDm.get(d.sender_id)
+    const key = `dm:${d.workspace_id}:${d.sender_id}` // private chats are per workspace
+    const t = byDm.get(key)
     if (t) t.count++
-    else byDm.set(d.sender_id, { tag: `dm:${d.sender_id}`, title: names.get(d.sender_id) || 'Someone', body: d.body, count: 1, at: new Date(d.created_at).getTime() })
+    else byDm.set(key, { tag: key, title: names.get(d.sender_id) || 'Someone', body: d.body, count: 1, at: new Date(d.created_at).getTime() })
   }
   out.push(...byDm.values())
 

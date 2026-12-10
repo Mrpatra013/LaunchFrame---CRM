@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { inboxPeopleIds, lastSeenLabel, unreadDms, useStore } from '../store.jsx'
+import { dmsIn, inboxPeopleIds, lastSeenLabel, unreadDms, useStore } from '../store.jsx'
 import { Avatar, EmojiPicker, Linkify, fmtTime, insertAtCursor, useConfirm } from './ui.jsx'
 import { IconArrowLeft, IconCheck, IconChecks, IconLock, IconMoreVertical, IconSearch, IconSmile, IconX } from './Icons.jsx'
 
@@ -26,6 +26,8 @@ export default function Inbox({ ws }) {
   const { state, dispatch, online } = useStore()
   const me = state.me.id
   const [withId, setWithId] = useState(null) // the person whose conversation is open
+  // this workspace's private messages only: each workspace is its own private space
+  const wsDms = useMemo(() => dmsIn(ws, state.dms), [ws?.id, state.dms]) // eslint-disable-line react-hooks/exhaustive-deps
   const [query, setQuery] = useState('')
   const [text, setText] = useState('')
   const [menuFor, setMenuFor] = useState(null)
@@ -39,26 +41,26 @@ export default function Inbox({ ws }) {
   // conversations: everyone you can message, latest chat first
   const people = useMemo(() => {
     const last = {}
-    state.dms.forEach((d) => { const other = d.from === me ? d.to : d.from; last[other] = d })
+    wsDms.forEach((d) => { const other = d.from === me ? d.to : d.from; last[other] = d })
     const allowed = inboxPeopleIds(ws, me) // only this workspace's members
     return state.contacts
       .filter((u) => allowed.has(u.id))
-      .map((u) => ({ user: u, last: last[u.id] || null, unread: unreadDms(state.dms, me, u.id) }))
+      .map((u) => ({ user: u, last: last[u.id] || null, unread: unreadDms(wsDms, me, u.id) }))
       .sort((a, b) => (b.last?.at || 0) - (a.last?.at || 0) || a.user.name.localeCompare(b.user.name))
-  }, [state.contacts, state.dms, me, ws])
+  }, [state.contacts, wsDms, me, ws])
   const shown = query.trim()
     ? people.filter((p) => `${p.user.name} ${p.user.email || ''} ${p.user.username || ''}`.toLowerCase().includes(query.trim().toLowerCase()))
     : people
 
-  // switching to a workspace they're not in closes their conversation
-  useEffect(() => { if (withId && !inboxPeopleIds(ws, me).has(withId)) setWithId(null) }, [ws?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // switching workspace closes the open chat: each workspace has its own conversations
+  useEffect(() => { setWithId(null); setDivider(null) }, [ws?.id])
 
   const other = withId && (state.users[withId] || state.contacts.find((u) => u.id === withId))
   const thread = useMemo(
-    () => (withId ? state.dms.filter((d) => (d.from === me && d.to === withId) || (d.from === withId && d.to === me)) : []),
-    [state.dms, withId, me],
+    () => (withId ? wsDms.filter((d) => (d.from === me && d.to === withId) || (d.from === withId && d.to === me)) : []),
+    [wsDms, withId, me],
   )
-  const pending = withId ? unreadDms(state.dms, me, withId) : 0
+  const pending = withId ? unreadDms(wsDms, me, withId) : 0
 
   // "New messages" divider: first unread message when you opened this chat
   const [divider, setDivider] = useState(null) // { withId, id, count }
@@ -71,7 +73,7 @@ export default function Inbox({ ws }) {
   // mark as read while the page is visible
   useEffect(() => {
     if (!withId || !pending) return
-    const mark = () => document.visibilityState === 'visible' && dispatch({ type: 'markDmRead', from: withId })
+    const mark = () => document.visibilityState === 'visible' && dispatch({ type: 'markDmRead', from: withId, wsId: ws.id })
     mark()
     document.addEventListener('visibilitychange', mark)
     return () => document.removeEventListener('visibilitychange', mark)
@@ -139,7 +141,7 @@ export default function Inbox({ ws }) {
     setDivider({ withId, id: null, count: 0 })
     const reply = replyTo
     setReplyTo(null)
-    const ok = await dispatch({ type: 'sendDm', to: withId, text: body, replyTo: reply?.id })
+    const ok = await dispatch({ type: 'sendDm', wsId: ws.id, to: withId, text: body, replyTo: reply?.id })
     if (!ok) { setText(body); setReplyTo(reply) }
   }
 
