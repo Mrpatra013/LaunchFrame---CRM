@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { dmsIn, inboxPeopleIds, lastSeenLabel, unreadDms, useStore } from '../store.jsx'
-import { Avatar, EmojiPicker, Linkify, fmtTime, insertAtCursor, useConfirm } from './ui.jsx'
+import { Avatar, EmojiPicker, Linkify, dayLabel, fmtTime, insertAtCursor, useConfirm } from './ui.jsx'
 import { IconArrowLeft, IconCheck, IconChecks, IconLock, IconMoreVertical, IconSearch, IconSmile, IconX } from './Icons.jsx'
 
 /** Senders can delete their own private messages for this long (same as channels). */
@@ -11,14 +11,6 @@ const tagOf = (u) => (u?.isFounder ? 'Founder' : u?.isOwner ? 'Co-founder' : nul
 const RoleTag = ({ user }) => {
   const t = tagOf(user)
   return t ? <span className={`role-tag ${t === 'Founder' ? 'founder' : 'cofounder'}`}>{t}</span> : null
-}
-const dayLabel = (ms) => {
-  const d = new Date(ms)
-  const today = new Date()
-  const yest = new Date(); yest.setDate(today.getDate() - 1)
-  if (d.toDateString() === today.toDateString()) return 'Today'
-  if (d.toDateString() === yest.toDateString()) return 'Yesterday'
-  return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' })
 }
 
 /** Private one-to-one messages. Only the two people in a conversation can read it. */

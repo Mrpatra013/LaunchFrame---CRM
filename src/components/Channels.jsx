@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { can, roleTag, unseenIn, useStore } from '../store.jsx'
-import { Avatar, CAN_AUTOFOCUS, EmojiPicker, Linkify, Modal, QUICK_REACTIONS, fmtTime, insertAtCursor, useConfirm } from './ui.jsx'
+import { Avatar, CAN_AUTOFOCUS, EmojiPicker, Linkify, Modal, QUICK_REACTIONS, dayLabel, fmtTime, insertAtCursor, useConfirm } from './ui.jsx'
 import { IconCheck, IconChecks, IconHash, IconLock, IconMoreVertical, IconPlus, IconSmile, IconX } from './Icons.jsx'
 
 /** Teammates can delete their own messages for this long; the owner can delete any message, any time. */
@@ -220,8 +220,10 @@ export default function Channels({ ws }) {
               const showMenu = true // Reply is always there
               const quoted = m.replyTo && channel.messages.find((x) => x.id === m.replyTo)
               const isFirstNew = divider?.channelId === channel.id && divider.messageId === m.id
+              const newDay = i === 0 || new Date(channel.messages[i - 1].at).toDateString() !== new Date(m.at).toDateString()
               return (
                 <Fragment key={m.id}>
+                {newDay && <div className="day-sep"><span>{dayLabel(m.at)}</span></div>}
                 {isFirstNew && (
                   <div className="new-divider" ref={dividerRef} role="separator">
                     <span>{divider.count} new message{divider.count === 1 ? '' : 's'}</span>
@@ -258,7 +260,7 @@ export default function Channels({ ws }) {
                     <p><Linkify text={m.text} /></p>
                     <div className="stamp">
                       {m.editedAt && <span className="edited">edited</span>}
-                      <time>{fmtTime(m.at)}</time>
+                      <time>{new Date(m.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time>
                       {mine && <Ticks seen={seen} total={others.length} />}
                     </div>
                     {m.reactions.length > 0 && <Reactions reactions={m.reactions} me={me} users={state.users} onToggle={(e) => react(m.id, e)} />}

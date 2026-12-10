@@ -157,6 +157,16 @@ export function dueInfo(task) {
 export const fmtDay = (s) =>
   parseDay(s)?.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) ?? ''
 
+/** Chat date separators: Today, Yesterday, or the date. */
+export const dayLabel = (ms) => {
+  const d = new Date(ms)
+  const today = new Date()
+  const yest = new Date(); yest.setDate(today.getDate() - 1)
+  if (d.toDateString() === today.toDateString()) return 'Today'
+  if (d.toDateString() === yest.toDateString()) return 'Yesterday'
+  return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' })
+}
+
 export const fmtTime = (ms) => {
   const d = new Date(ms)
   const sameDay = d.toDateString() === new Date().toDateString()
