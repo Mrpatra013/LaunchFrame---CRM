@@ -9,7 +9,7 @@
 //   message → everyone who can read that channel, except the sender
 //   dm      → the recipient
 //   task    → the new assignee (unless they assigned it to themselves)
-// …and only if they're offline (app not open for 3+ minutes), have a real email address,
+// …and only if they're offline (app closed or in the background, or silent for 90 s), have a real email address,
 // and haven't already had an email for the same conversation in the last 15 minutes
 // (unless they've been back online since). Each person gets their own email.
 //
@@ -26,20 +26,27 @@ import { createClient } from 'jsr:@supabase/supabase-js@2'
 import nodemailer from 'npm:nodemailer@6.9.16'
 import { generateVapidKeys, sendPush, type VapidKeys } from './webpush.ts'
 
-const OFFLINE_AFTER_MS = 3 * 60 * 1000
+const OFFLINE_AFTER_MS = 90 * 1000 // no heartbeat for this long = offline (app killed / no network)
 const THROTTLE_MS = 15 * 60 * 1000
 const MAX_AGE_MS = 15 * 60 * 1000 // ignore requests about old rows
 
+// The app calls this function from the browser ({ type: 'vapid' }), so browsers need CORS headers
+const cors = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+}
 const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } })
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!))
 const clip = (s: string, n = 600) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 
-type Profile = { id: string; full_name: string; email: string; last_seen_at: string | null }
+type Profile = { id: string; full_name: string; email: string; last_seen_at: string | null; away?: boolean }
 type Mail = { to: Profile; subject: string; heading: string; lines: string[]; quote?: string; threadKey: string; push: { title: string; body: string } }
 
 Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors }) // browser preflight
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
   const user = Deno.env.get('GMAIL_USER')
   const pass = Deno.env.get('GMAIL_APP_PASSWORD')?.replace(/\s+/g, '')
@@ -60,7 +67,7 @@ Deno.serve(async (req) => {
   if (!type || typeof id !== 'string') return json({ error: 'Bad request' }, 400)
   const profiles = async (ids: string[]) => {
     if (!ids.length) return [] as Profile[]
-    const { data } = await admin.from('profiles').select('id, full_name, email, last_seen_at').in('id', ids)
+    const { data } = await admin.from('profiles').select('id, full_name, email, last_seen_at, away').in('id', ids)
     return (data ?? []) as Profile[]
   }
   const nameOf = (p?: Profile | null) => p?.full_name || p?.email?.split('@')[0] || 'Someone'
@@ -140,7 +147,7 @@ Deno.serve(async (req) => {
     : { data: [] }
   const due = mails.filter(({ to, threadKey }) => {
     const seen = to.last_seen_at ? new Date(to.last_seen_at).getTime() : 0
-    if (now - seen < OFFLINE_AFTER_MS) return false // online right now: they'll see it in the app
+    if (!to.away && now - seen < OFFLINE_AFTER_MS) return false // in the app right now: they'll see it there
     const last = logs?.find((l) => l.user_id === to.id && l.thread_key === threadKey)
     if (last) {
       const sent = new Date(last.sent_at).getTime()

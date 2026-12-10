@@ -4,6 +4,8 @@ const url = import.meta.env.VITE_SUPABASE_URL
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
 
 export const isConfigured = Boolean(url && key)
+export const SUPABASE_URL = url
+export const SUPABASE_KEY = key
 
 /** Teammates sign in with a username; Supabase Auth stores it as this email. */
 export const USERNAME_DOMAIN = 'launchframe.invalid'

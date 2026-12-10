@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { supabase } from './lib/supabase.js'
+import { SUPABASE_KEY, SUPABASE_URL, supabase } from './lib/supabase.js'
 import { disablePush } from './lib/push.js'
 
 /* ------------------------------------------------------------------ *
@@ -220,21 +220,43 @@ export function StoreProvider({ children }) {
     setDms(rows.reverse().map((r) => ({ id: r.id, from: r.sender_id, to: r.recipient_id, text: r.body, at: new Date(r.created_at).getTime(), readAt: r.read_at ? new Date(r.read_at).getTime() : null })))
   }, [uid])
 
-  // Online/offline: a live presence channel for the green dots, plus a heartbeat that
-  // stamps profiles.last_seen_at (the email function uses it to skip people who are online).
+  // Online/offline: a live presence channel for the green dots, plus "here"/"away" for the
+  // notify function: heartbeat() every 20 s while the app is on screen, go_away() the moment
+  // it's closed or switched away from, so pings go out right away.
   const [online, setOnline] = useState(() => new Set())
   useEffect(() => {
     if (!uid) { setOnline(new Set()); return }
+    let token = null
+    supabase.auth.getSession().then(({ data }) => { token = data.session?.access_token ?? null })
+    const { data: authSub } = supabase.auth.onAuthStateChange((_e, session) => { token = session?.access_token ?? null })
+
     const beat = () => supabase.rpc('heartbeat').then(() => {}, () => {})
-    beat()
-    const t = setInterval(beat, 60_000)
-    const onVis = () => document.visibilityState === 'visible' && beat()
+    // keepalive lets this request finish even while the page is closing
+    const away = () => {
+      if (!token) return
+      fetch(`${SUPABASE_URL}/rest/v1/rpc/go_away`, {
+        method: 'POST', keepalive: true, body: '{}',
+        headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      }).catch(() => {})
+    }
+    const visible = () => document.visibilityState === 'visible'
+    if (visible()) beat()
+    const t = setInterval(() => visible() && beat(), 20_000)
+    const onVis = () => (visible() ? beat() : away())
     document.addEventListener('visibilitychange', onVis)
+    window.addEventListener('pagehide', away)
+
     const ch = supabase.channel('presence:online', { config: { presence: { key: uid } } })
     ch.on('presence', { event: 'sync' }, () => setOnline(new Set(Object.keys(ch.presenceState()))))
       .on('presence', { event: 'leave' }, ({ key }) => setUsers((u) => (u[key] ? { ...u, [key]: { ...u[key], lastSeen: Date.now() } } : u)))
       .subscribe((status) => { if (status === 'SUBSCRIBED') ch.track({ at: Date.now() }) })
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); supabase.removeChannel(ch) }
+    return () => {
+      clearInterval(t)
+      document.removeEventListener('visibilitychange', onVis)
+      window.removeEventListener('pagehide', away)
+      authSub.subscription.unsubscribe()
+      supabase.removeChannel(ch)
+    }
   }, [uid])
 
   // Inbox live updates
@@ -515,6 +537,7 @@ export function StoreProvider({ children }) {
 
       case 'signOut':
         await disablePush() // the next person on this device must not get your pings
+        await supabase.rpc('go_away').then(() => {}, () => {})
         await supabase.auth.signOut()
         setActiveId(null)
         return true
