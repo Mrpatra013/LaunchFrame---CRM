@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { initials } from '../store.jsx'
+import { initials, lastSeenLabel, useStore } from '../store.jsx'
 import { IconX } from './Icons.jsx'
 
 export const CAN_AUTOFOCUS = typeof window !== 'undefined' && !window.matchMedia?.('(pointer: coarse)').matches
@@ -7,12 +7,17 @@ export const CAN_AUTOFOCUS = typeof window !== 'undefined' && !window.matchMedia
 const ALTS = ['', 'alt1', 'alt2', 'alt3']
 const hash = (s = '') => [...s].reduce((a, c) => a + c.charCodeAt(0), 0)
 
-export function Avatar({ user, size = '', invited = false }) {
+/** Round initials avatar with a ClickUp-style status dot: green = online, grey = offline. */
+export function Avatar({ user, size = '', invited = false, status = true }) {
+  const store = useStore()
   if (!user) return <span className={`avatar ${size} invited`}>?</span>
   const alt = invited ? 'invited' : ALTS[hash(user.id) % ALTS.length]
+  const online = !!store?.online?.has(user.id)
+  const seen = store?.state?.users?.[user.id]?.lastSeen ?? user.lastSeen
   return (
-    <span className={`avatar ${size} ${alt}`} title={user.name}>
+    <span className={`avatar ${size} ${alt}`} title={status ? `${user.name} · ${online ? 'Online' : lastSeenLabel(seen)}` : user.name}>
       {initials(user.name || user.email)}
+      {status && !invited && <i className={`presence ${online ? 'on' : 'off'}`} aria-label={online ? 'Online' : 'Offline'} />}
     </span>
   )
 }

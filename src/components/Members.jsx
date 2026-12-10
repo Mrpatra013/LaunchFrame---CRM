@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { DEFAULT_PERMS, PERMISSIONS, roleTag, useStore } from '../store.jsx'
+import { DEFAULT_PERMS, PERMISSIONS, lastSeenLabel, roleTag, useStore } from '../store.jsx'
 import { Avatar, CAN_AUTOFOCUS, Modal, useConfirm } from './ui.jsx'
 import { IconPencil, IconPlus, IconRefresh, IconStar } from './Icons.jsx'
 
@@ -30,7 +30,7 @@ function PermList({ perms, onChange, disabled }) {
 }
 
 export default function Members({ ws }) {
-  const { state, dispatch, say } = useStore()
+  const { state, dispatch, say, online } = useStore()
   const isOwner = ws.myRole === 'owner' // main owner or co-owner
   const isMain = ws.ownerId === state.me.id
   const [adding, setAdding] = useState(false)
@@ -66,6 +66,7 @@ export default function Members({ ws }) {
                   <div>
                     <b className="name-line">{u.name}{isMe && ' (you)'}</b>
                     <span>{u.username ? `@${u.username}` : u.email}</span>
+                    <span className={`status-line ${online.has(m.userId) ? 'on' : ''}`}>{online.has(m.userId) ? 'Online' : lastSeenLabel(u.lastSeen)}</span>
                   </div>
                 </div>
               )

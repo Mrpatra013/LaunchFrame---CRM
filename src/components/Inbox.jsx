@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { unreadDms, useStore } from '../store.jsx'
+import { lastSeenLabel, unreadDms, useStore } from '../store.jsx'
 import { Avatar, EmojiPicker, Linkify, fmtTime, insertAtCursor, useConfirm } from './ui.jsx'
 import { IconArrowLeft, IconCheck, IconChecks, IconLock, IconMoreVertical, IconSearch, IconSmile } from './Icons.jsx'
 
@@ -22,7 +22,7 @@ const dayLabel = (ms) => {
 
 /** Private one-to-one messages. Only the two people in a conversation can read it. */
 export default function Inbox() {
-  const { state, dispatch } = useStore()
+  const { state, dispatch, online } = useStore()
   const me = state.me.id
   const [withId, setWithId] = useState(null) // the person whose conversation is open
   const [query, setQuery] = useState('')
@@ -149,7 +149,10 @@ export default function Inbox() {
             <Avatar user={other} />
             <div style={{ minWidth: 0, flex: 1 }}>
               <div className="name-line inbox-who"><b>{other.name}</b><RoleTag user={other} /></div>
-              <p><IconLock size={11} /> Private · only you and {other.name} can see these messages</p>
+              <p>
+                <span className={`status-line ${online.has(other.id) ? 'on' : ''}`}>{online.has(other.id) ? 'Online' : lastSeenLabel(state.users[other.id]?.lastSeen)}</span>
+                <span className="inbox-private-note"><IconLock size={11} /> Private · only you two</span>
+              </p>
             </div>
           </div>
 

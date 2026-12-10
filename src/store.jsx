@@ -44,6 +44,18 @@ export const unseenTotal = (ws, uid) => ws.channels.reduce((n, c) => n + unseenI
 export const unreadDms = (dms, uid, from) =>
   dms.filter((d) => d.to === uid && !d.readAt && (!from || d.from === from)).length
 
+/** "Last seen 5 min ago" style text for someone who's offline. */
+export const lastSeenLabel = (ms) => {
+  if (!ms) return 'Offline'
+  const min = Math.round((Date.now() - ms) / 60000)
+  if (min < 1) return 'Last seen just now'
+  if (min < 60) return `Last seen ${min} min ago`
+  const h = Math.round(min / 60)
+  if (h < 24) return `Last seen ${h} h ago`
+  const d = new Date(ms)
+  return `Last seen ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
+}
+
 /** 'Founder' (created the workspace), 'Co-founder' (made one by the founder) or null for teammates. */
 export const roleTag = (ws, member) =>
   member.userId === ws.ownerId ? 'Founder' : member.role === 'owner' ? 'Co-founder' : null
@@ -65,6 +77,7 @@ const profileToUser = (p) => p && {
   email: p.email?.endsWith('@launchframe.invalid') ? null : p.email,
   isOwner: !!p.is_owner, // founder view: the Founder and co-founders
   isFounder: !!p.is_founder,
+  lastSeen: p.last_seen_at ? new Date(p.last_seen_at).getTime() : null,
 }
 const PROFILE_COLS = 'id, full_name, email, username, is_owner, is_founder'
 
@@ -118,6 +131,25 @@ const friendly = (e) => {
 }
 
 const Ctx = createContext(null)
+
+/* Live-update safety net. Realtime pushes every change instantly, but a socket can drop
+ * (Wi-Fi blip, laptop asleep, phone tab in the background) and miss events meanwhile.
+ * catchUp: reload when a channel REconnects (not on the first connect: we just loaded).
+ * onReturn: reload when the tab becomes visible again or the network comes back. */
+const catchUp = (reload) => {
+  let first = true
+  return (status) => {
+    if (status !== 'SUBSCRIBED') return
+    if (first) first = false
+    else reload()
+  }
+}
+const onReturn = (reload) => {
+  const vis = () => document.visibilityState === 'visible' && reload()
+  document.addEventListener('visibilitychange', vis)
+  window.addEventListener('online', reload)
+  return () => { document.removeEventListener('visibilitychange', vis); window.removeEventListener('online', reload) }
+}
 
 export function StoreProvider({ children }) {
   const [session, setSession] = useState(undefined) // undefined = still checking
@@ -179,9 +211,29 @@ export function StoreProvider({ children }) {
       supabase.from('direct_messages').select('id, sender_id, recipient_id, body, created_at, read_at').order('created_at', { ascending: false }).limit(3000),
     ].map((p) => p.then(must)))
     const list = people.map(profileToUser)
+    // last seen times (optional: the column arrives with migration 0013)
+    const { data: seen } = await supabase.from('profiles').select('id, last_seen_at').neq('id', uid)
+    seen?.forEach((r) => { const u = list.find((x) => x.id === r.id); if (u) u.lastSeen = r.last_seen_at ? new Date(r.last_seen_at).getTime() : null })
     setContacts(list)
     setUsers((u) => { const next = { ...u }; list.forEach((x) => (next[x.id] = x)); return next })
     setDms(rows.reverse().map((r) => ({ id: r.id, from: r.sender_id, to: r.recipient_id, text: r.body, at: new Date(r.created_at).getTime(), readAt: r.read_at ? new Date(r.read_at).getTime() : null })))
+  }, [uid])
+
+  // Online/offline: a live presence channel for the green dots, plus a heartbeat that
+  // stamps profiles.last_seen_at (the email function uses it to skip people who are online).
+  const [online, setOnline] = useState(() => new Set())
+  useEffect(() => {
+    if (!uid) { setOnline(new Set()); return }
+    const beat = () => supabase.rpc('heartbeat').then(() => {}, () => {})
+    beat()
+    const t = setInterval(beat, 60_000)
+    const onVis = () => document.visibilityState === 'visible' && beat()
+    document.addEventListener('visibilitychange', onVis)
+    const ch = supabase.channel('presence:online', { config: { presence: { key: uid } } })
+    ch.on('presence', { event: 'sync' }, () => setOnline(new Set(Object.keys(ch.presenceState()))))
+      .on('presence', { event: 'leave' }, ({ key }) => setUsers((u) => (u[key] ? { ...u, [key]: { ...u[key], lastSeen: Date.now() } } : u)))
+      .subscribe((status) => { if (status === 'SUBSCRIBED') ch.track({ at: Date.now() }) })
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); supabase.removeChannel(ch) }
   }, [uid])
 
   // Inbox live updates
@@ -194,8 +246,9 @@ export function StoreProvider({ children }) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${uid}` }, reload)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages', filter: `sender_id=eq.${uid}` }, reload)
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'direct_messages' }, reload)
-      .subscribe()
-    return () => { clearTimeout(timer); supabase.removeChannel(ch) }
+      .subscribe(catchUp(reload))
+    const off = onReturn(reload)
+    return () => { clearTimeout(timer); off(); supabase.removeChannel(ch) }
   }, [uid, loadInbox])
 
   const loadActive = useCallback(async (id) => {
@@ -213,7 +266,7 @@ export function StoreProvider({ children }) {
     if (!ws) { setActive(null); return }
     setUsers((u) => {
       const next = { ...u }
-      members.forEach((m) => m.profile && (next[m.profile.id] = profileToUser(m.profile)))
+      members.forEach((m) => m.profile && (next[m.profile.id] = { ...profileToUser(m.profile), lastSeen: u[m.profile.id]?.lastSeen ?? null }))
       return next
     })
     setActive(toWorkspace(ws, uid, { members, channels, messages, tasks, reads, reactions }))
@@ -260,8 +313,9 @@ export function StoreProvider({ children }) {
       reload()
       loadWorkspaces().catch(() => {})
     })
-    channel.subscribe()
-    return () => { clearTimeout(timer); supabase.removeChannel(channel) }
+    channel.subscribe(catchUp(reload))
+    const off = onReturn(reload)
+    return () => { clearTimeout(timer); off(); supabase.removeChannel(channel) }
   }, [uid, activeWorkspaceId, loadActive, loadWorkspaces])
 
   /* ---------- actions ---------- */
@@ -479,7 +533,7 @@ export function StoreProvider({ children }) {
 
   const state = { session, me, users, workspaces, activeWorkspaceId, team, loaded, dms, contacts }
   return (
-    <Ctx.Provider value={{ state, dispatch, active, say: setToast }}>
+    <Ctx.Provider value={{ state, dispatch, active, say: setToast, online }}>
       {children}
       {toast && <div className="toast" role="status">{toast}</div>}
     </Ctx.Provider>

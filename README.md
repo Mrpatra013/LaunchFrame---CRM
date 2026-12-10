@@ -13,7 +13,7 @@ Workspaces, teammates with roles and permissions, channels for chat, and tasks w
 
 ## Setup (already done for the current project)
 
-1. Supabase project → SQL Editor: run [`0001_init.sql`](supabase/migrations/0001_init.sql), [`0002_private_team.sql`](supabase/migrations/0002_private_team.sql), [`0003_member_perms.sql`](supabase/migrations/0003_member_perms.sql), [`0004_message_delete.sql`](supabase/migrations/0004_message_delete.sql), [`0005_message_reads.sql`](supabase/migrations/0005_message_reads.sql), [`0006_rename_channels.sql`](supabase/migrations/0006_rename_channels.sql), [`0007_tasks_view_only.sql`](supabase/migrations/0007_tasks_view_only.sql), [`0008_message_reactions.sql`](supabase/migrations/0008_message_reactions.sql), then [`0009_co_owners.sql`](supabase/migrations/0009_co_owners.sql), [`0010_cofounder_view.sql`](supabase/migrations/0010_cofounder_view.sql), [`0011_direct_messages.sql`](supabase/migrations/0011_direct_messages.sql), then [`0012_start_task.sql`](supabase/migrations/0012_start_task.sql).
+1. Supabase project → SQL Editor: run [`0001_init.sql`](supabase/migrations/0001_init.sql), [`0002_private_team.sql`](supabase/migrations/0002_private_team.sql), [`0003_member_perms.sql`](supabase/migrations/0003_member_perms.sql), [`0004_message_delete.sql`](supabase/migrations/0004_message_delete.sql), [`0005_message_reads.sql`](supabase/migrations/0005_message_reads.sql), [`0006_rename_channels.sql`](supabase/migrations/0006_rename_channels.sql), [`0007_tasks_view_only.sql`](supabase/migrations/0007_tasks_view_only.sql), [`0008_message_reactions.sql`](supabase/migrations/0008_message_reactions.sql), then [`0009_co_owners.sql`](supabase/migrations/0009_co_owners.sql), [`0010_cofounder_view.sql`](supabase/migrations/0010_cofounder_view.sql), [`0011_direct_messages.sql`](supabase/migrations/0011_direct_messages.sql), [`0012_start_task.sql`](supabase/migrations/0012_start_task.sql), then [`0013_notifications.sql`](supabase/migrations/0013_notifications.sql).
 2. Edge Functions → Deploy a new function → via editor: name `manage-member`, paste [`supabase/functions/manage-member/index.ts`](supabase/functions/manage-member/index.ts), then click Deploy.
 3. Authentication → Sign In / Providers: turn **off** "Allow new users to sign up" and "Confirm email".
 4. Authentication → Users → **Add user → Create new user**: your email + password, with "Auto Confirm User" ticked. This first account becomes the owner.
@@ -23,6 +23,18 @@ Workspaces, teammates with roles and permissions, channels for chat, and tasks w
    VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
    ```
 6. `npm install && npm run dev`, then open http://localhost:5180.
+
+## Online status and email notifications
+
+- **Dots:** every avatar has a green (online, app open) or grey (offline) dot, using Realtime presence. Hover for "Last seen 12 min ago"; Members and Inbox show it as text too.
+- **Emails go only to people who are offline** (no heartbeat for 3 minutes; the app calls `heartbeat()` every minute):
+  - channel message: everyone else who can read the channel
+  - private message: the recipient
+  - task assigned: the new assignee (not when you assign yourself)
+- At most one email per person per conversation every 15 minutes, unless they've been back online since (`notification_log`).
+- How it works: database triggers call the `notify` Edge Function through `pg_net` with just the row id; the function re-reads everything with the service role and sends through Gmail SMTP (port 465).
+- Setup: deploy `supabase/functions/notify` with **Verify JWT off**, fill `private.settings` (function URL + publishable key), and add the Edge Function secrets `GMAIL_USER` and `GMAIL_APP_PASSWORD` (a Google app password). Optional `APP_URL` adds an "Open LaunchFrame" button.
+- Username-only logins (no real email) don't get emails.
 
 ## Start button (task workflow)
 
