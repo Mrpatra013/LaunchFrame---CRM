@@ -5,6 +5,7 @@ import { IconArrowLeft, IconCheck, IconChecks, IconLock, IconMoreVertical, IconS
 
 /** Senders can delete their own private messages for this long (same as channels). */
 const DELETE_WINDOW_MS = 5 * 60 * 60 * 1000
+const EDIT_WINDOW_MS = 15 * 60 * 1000 // matches edit_dm() in 0016_edit_messages.sql
 
 const tagOf = (u) => (u?.isFounder ? 'Founder' : u?.isOwner ? 'Co-founder' : null)
 const RoleTag = ({ user }) => {
@@ -29,6 +30,7 @@ export default function Inbox() {
   const [text, setText] = useState('')
   const [menuFor, setMenuFor] = useState(null)
   const [emoji, setEmoji] = useState(false)
+  const [editing, setEditing] = useState(null) // your message being edited in the composer
   const [confirmNode, ask] = useConfirm()
   const composerRef = useRef(null)
   const endRef = useRef(null)
@@ -89,10 +91,29 @@ export default function Inbox() {
 
   const open = (id) => { setWithId(id); setText(''); setMenuFor(null); setEmoji(false) }
 
+  const startEdit = (d) => {
+    setMenuFor(null)
+    setEditing(d)
+    setText(d.text)
+    requestAnimationFrame(() => { const el = composerRef.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) } })
+  }
+  const cancelEdit = () => { setEditing(null); setText('') }
+  // switching conversation cancels an edit in progress
+  useEffect(() => { setEditing((e) => (e ? null : e)) }, [withId])
+
   const send = async (e) => {
     e?.preventDefault()
     const body = text.trim()
     if (!body || !withId) return
+    if (editing) {
+      const d = editing
+      setEditing(null)
+      setText('')
+      if (body === d.text) return
+      const ok = await dispatch({ type: 'editDm', id: d.id, text: body })
+      if (!ok) { setEditing(d); setText(body) }
+      return
+    }
     setText('')
     setDivider({ withId, id: null, count: 0 })
     const ok = await dispatch({ type: 'sendDm', to: withId, text: body })
@@ -167,22 +188,24 @@ export default function Inbox() {
               const mine = d.from === me
               const newDay = i === 0 || new Date(thread[i - 1].at).toDateString() !== new Date(d.at).toDateString()
               const canDelete = mine && now - d.at < DELETE_WINDOW_MS
+              const canEdit = mine && now - d.at < EDIT_WINDOW_MS
               return (
                 <Fragment key={d.id}>
                   {newDay && <div className="day-sep"><span>{dayLabel(d.at)}</span></div>}
                   {divider?.withId === withId && divider.id === d.id && (
                     <div className="new-divider" role="separator"><span>{divider.count} new message{divider.count === 1 ? '' : 's'}</span></div>
                   )}
-                  <div className={`msg ${mine ? 'mine' : 'theirs'} ${menuFor === d.id ? 'menu-open' : ''} ${i < 2 ? 'near-top' : ''}`}>
+                  <div className={`msg ${mine ? 'mine' : 'theirs'} ${editing?.id === d.id ? 'editing' : ''} ${menuFor === d.id ? 'menu-open' : ''} ${i < 2 ? 'near-top' : ''}`}>
                     <div className="bubble">
-                      {canDelete && (
+                      {(canDelete || canEdit) && (
                         <div className="meta">
                           <span className="msg-menu">
                             <button className="msg-dots" aria-label="Message options" aria-haspopup="menu" aria-expanded={menuFor === d.id}
                               onClick={() => setMenuFor(menuFor === d.id ? null : d.id)}><IconMoreVertical size={15} /></button>
                             {menuFor === d.id && (
                               <div className={`menu right ${i >= thread.length - 2 && thread.length > 2 ? 'up' : ''}`} role="menu">
-                                <button role="menuitem" className="danger" onClick={() => remove(d)}>Delete</button>
+                                {canEdit && <button role="menuitem" onClick={() => startEdit(d)}>Edit</button>}
+                                {canDelete && <button role="menuitem" className="danger" onClick={() => remove(d)}>Delete</button>}
                               </div>
                             )}
                           </span>
@@ -190,6 +213,7 @@ export default function Inbox() {
                       )}
                       <p><Linkify text={d.text} /></p>
                       <div className="stamp">
+                        {d.editedAt && <span className="edited">edited</span>}
                         <time>{new Date(d.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time>
                         {mine && (
                           <span className={`ticks ${d.readAt ? 'all' : ''}`} title={d.readAt ? `Seen ${fmtTime(d.readAt)}` : 'Sent, not seen yet'}
@@ -205,6 +229,12 @@ export default function Inbox() {
           </div>
 
           <div className="composer">
+            {editing && (
+              <div className="edit-bar">
+                <span><b>Editing message</b>{editing.text}</span>
+                <button type="button" className="btn ghost sm" onClick={cancelEdit}>Cancel</button>
+              </div>
+            )}
             <form onSubmit={send}>
               <span className="composer-emoji">
                 <button type="button" className="emoji-btn" aria-label="Insert emoji" aria-expanded={emoji} onClick={() => setEmoji((v) => !v)}><IconSmile size={18} /></button>
@@ -212,9 +242,9 @@ export default function Inbox() {
               </span>
               <textarea ref={composerRef} rows={1} value={text} maxLength={4000}
                 onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) send(e) }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) send(e); else if (e.key === 'Escape' && editing) cancelEdit() }}
                 placeholder={`Message ${other.name}`} />
-              <button className="btn blue sm" type="submit" disabled={!text.trim()}>Send</button>
+              <button className="btn blue sm" type="submit" disabled={!text.trim()}>{editing ? 'Save' : 'Send'}</button>
             </form>
             <div className="as">Enter to send · Shift+Enter for a new line</div>
           </div>

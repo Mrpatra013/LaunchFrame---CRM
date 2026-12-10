@@ -100,7 +100,7 @@ function toWorkspace(row, uid, { members, channels, messages, tasks, reads, reac
   reads.forEach((r) => (readsByMsg[r.message_id] ||= []).push({ userId: r.user_id, at: new Date(r.seen_at).getTime() }))
   const byChannel = {}
   ;[...messages].reverse().forEach((m) => {
-    ;(byChannel[m.channel_id] ||= []).push({ id: m.id, userId: m.user_id, text: m.body, at: new Date(m.created_at).getTime(), reads: readsByMsg[m.id] || [], reactions: (reactsByMsg[m.id] || []).sort((a, b) => a.at - b.at) })
+    ;(byChannel[m.channel_id] ||= []).push({ id: m.id, userId: m.user_id, text: m.body, at: new Date(m.created_at).getTime(), editedAt: m.edited_at ? new Date(m.edited_at).getTime() : null, reads: readsByMsg[m.id] || [], reactions: (reactsByMsg[m.id] || []).sort((a, b) => a.at - b.at) })
   })
   return {
     id: row.id,
@@ -209,7 +209,7 @@ export function StoreProvider({ children }) {
     if (!uid) return
     const [people, rows] = await Promise.all([
       supabase.from('profiles').select(PROFILE_COLS).neq('id', uid).order('full_name'),
-      supabase.from('direct_messages').select('id, sender_id, recipient_id, body, created_at, read_at').order('created_at', { ascending: false }).limit(3000),
+      supabase.from('direct_messages').select('id, sender_id, recipient_id, body, created_at, read_at, edited_at').order('created_at', { ascending: false }).limit(3000),
     ].map((p) => p.then(must)))
     const list = people.map(profileToUser)
     // last seen times (optional: the column arrives with migration 0013)
@@ -217,7 +217,7 @@ export function StoreProvider({ children }) {
     seen?.forEach((r) => { const u = list.find((x) => x.id === r.id); if (u) u.lastSeen = r.last_seen_at ? new Date(r.last_seen_at).getTime() : null })
     setContacts(list)
     setUsers((u) => { const next = { ...u }; list.forEach((x) => (next[x.id] = x)); return next })
-    setDms(rows.reverse().map((r) => ({ id: r.id, from: r.sender_id, to: r.recipient_id, text: r.body, at: new Date(r.created_at).getTime(), readAt: r.read_at ? new Date(r.read_at).getTime() : null })))
+    setDms(rows.reverse().map((r) => ({ id: r.id, from: r.sender_id, to: r.recipient_id, text: r.body, at: new Date(r.created_at).getTime(), readAt: r.read_at ? new Date(r.read_at).getTime() : null, editedAt: r.edited_at ? new Date(r.edited_at).getTime() : null })))
   }, [uid])
 
   // Online/offline: a live presence channel for the green dots, plus "here"/"away" for the
@@ -280,7 +280,7 @@ export function StoreProvider({ children }) {
       supabase.from('workspaces').select('id, name, description, owner_id').eq('id', id).maybeSingle(),
       supabase.from('workspace_members').select(`user_id, role, perms, joined_at, profile:profiles(${PROFILE_COLS})`).eq('workspace_id', id).order('joined_at'),
       supabase.from('channels').select('id, name, topic, is_private, created_at').eq('workspace_id', id).order('created_at'),
-      supabase.from('messages').select('id, channel_id, user_id, body, created_at').eq('workspace_id', id).order('created_at', { ascending: false }).limit(500),
+      supabase.from('messages').select('id, channel_id, user_id, body, created_at, edited_at').eq('workspace_id', id).order('created_at', { ascending: false }).limit(500),
       supabase.from('tasks').select('*').eq('workspace_id', id).order('created_at'),
       supabase.from('message_reads').select('message_id, user_id, seen_at').eq('workspace_id', id).order('seen_at', { ascending: false }).limit(10000),
       supabase.from('message_reactions').select('message_id, user_id, emoji, created_at').eq('workspace_id', id).limit(10000),
@@ -474,6 +474,18 @@ export function StoreProvider({ children }) {
         return true
       }
 
+      case 'editMessage': {
+        // optimistic, then the server checks it's yours and under 15 minutes old
+        setActive((w) => w && { ...w, channels: w.channels.map((c) => ({ ...c, messages: c.messages.map((m) => (m.id === a.messageId ? { ...m, text: a.text.trim(), editedAt: Date.now() } : m)) })) })
+        try {
+          const { error } = await supabase.rpc('edit_message', { p_id: a.messageId, p_body: a.text })
+          if (error) throw error
+        } finally {
+          await refresh()
+        }
+        return true
+      }
+
       case 'saveTask': {
         const t = a.task
         const row = {
@@ -518,6 +530,17 @@ export function StoreProvider({ children }) {
         const row = must(await supabase.from('direct_messages').insert({ sender_id: uid, recipient_id: a.to, body: a.text })
           .select('id, created_at').single())
         setDms((d) => d.some((x) => x.id === row.id) ? d : [...d, { id: row.id, from: uid, to: a.to, text: a.text, at: new Date(row.created_at).getTime(), readAt: null }])
+        return true
+      }
+
+      case 'editDm': {
+        const before = dms.find((x) => x.id === a.id)
+        setDms((d) => d.map((x) => (x.id === a.id ? { ...x, text: a.text.trim(), editedAt: Date.now() } : x)))
+        const { error } = await supabase.rpc('edit_dm', { p_id: a.id, p_body: a.text })
+        if (error) {
+          if (before) setDms((d) => d.map((x) => (x.id === a.id ? before : x))) // undo
+          throw error
+        }
         return true
       }
 

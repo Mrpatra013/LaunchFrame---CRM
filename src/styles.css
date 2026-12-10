@@ -411,7 +411,7 @@ fieldset { width: 100%; min-width: 0; max-width: 100%; }
 .msg:hover .msg-dots, .msg.menu-open .msg-dots, .msg-dots:focus-visible { opacity: 1; }
 .msg-dots:hover, .msg.menu-open .msg-dots { background: var(--cream); color: var(--ink); }
 @media (hover: none) { .msg-dots { opacity: 1; } }
-.menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; min-width: 140px; background: var(--white); border: 1.5px solid var(--ink); border-radius: 12px; box-shadow: 0 10px 30px rgba(13, 13, 22, .14); padding: 4px; display: flex; flex-direction: column; }
+.menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; min-width: 140px; background: var(--white); color: var(--ink); border: 1.5px solid var(--ink); border-radius: 12px; box-shadow: 0 10px 30px rgba(13, 13, 22, .14); padding: 4px; display: flex; flex-direction: column; }
 .menu button { all: unset; cursor: pointer; padding: 8px 12px; border-radius: 8px; font-size: 14px; }
 .menu button:hover, .menu button:focus-visible { background: var(--cream); }
 .menu button.danger { color: var(--danger); }
@@ -781,3 +781,10 @@ fieldset { width: 100%; min-width: 0; max-width: 100%; }
 .push-error { color: #c2410c; font-weight: 600; }
 .push-done { color: #15803d; font-weight: 600; }
 .push-dialog .small { font-size: 12.5px; }
+
+/* editing your own message (15 minutes after sending) */
+.edit-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 8px 10px 8px 12px; border-left: 3px solid var(--blue); background: var(--cream); border-radius: 8px; }
+.edit-bar span { flex: 1; min-width: 0; font-size: 13px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.edit-bar b { color: var(--blue); margin-right: 8px; font-weight: 600; }
+.stamp .edited { font-size: 11px; font-style: italic; opacity: .72; margin-right: 4px; }
+.msg.editing .bubble { outline: 2px solid var(--blue); outline-offset: 2px; }

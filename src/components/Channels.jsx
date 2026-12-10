@@ -5,6 +5,7 @@ import { IconCheck, IconChecks, IconHash, IconLock, IconMoreVertical, IconPlus, 
 
 /** Teammates can delete their own messages for this long; the owner can delete any message, any time. */
 const DELETE_WINDOW_MS = 5 * 60 * 60 * 1000
+const EDIT_WINDOW_MS = 15 * 60 * 1000 // matches edit_message() in 0016_edit_messages.sql
 
 /** Members who can read a channel (private channels: the owner + teammates allowed to manage channels). */
 const audienceOf = (ws, channel) =>
@@ -21,6 +22,7 @@ export default function Channels({ ws }) {
   const [composerEmoji, setComposerEmoji] = useState(false)
   const composerRef = useRef(null)
   const [infoFor, setInfoFor] = useState(null) // message shown in the Info panel
+  const [editing, setEditing] = useState(null) // your message being edited in the composer
   const [renaming, setRenaming] = useState(false)
   const [chanMenu, setChanMenu] = useState(false) // channel ⋮ menu (Rename / Delete)
   // "New messages" divider: the first message you hadn't seen when you opened the channel.
@@ -42,6 +44,7 @@ export default function Channels({ ws }) {
   }, [])
   const canDelete = (m) => isOwner || (m.userId === me && now - m.at < DELETE_WINDOW_MS)
   const canInfo = (m) => isOwner || m.userId === me
+  const canEdit = (m) => m.userId === me && now - m.at < EDIT_WINDOW_MS
   const unseenByMe = (c) => unseenIn(c, me)
 
   // mark the open channel as seen while the page is visible
@@ -96,10 +99,29 @@ export default function Channels({ ws }) {
 
   const react = (messageId, emoji) => { setReactFor(null); dispatch({ type: 'react', wsId: ws.id, messageId, emoji }) }
 
+  const startEdit = (m) => {
+    setMenuFor(null)
+    setEditing(m)
+    setText(m.text)
+    requestAnimationFrame(() => { const el = composerRef.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) } })
+  }
+  const cancelEdit = () => { setEditing(null); setText('') }
+  // leaving the channel cancels an edit in progress
+  useEffect(() => { setEditing((e) => (e ? null : e)) }, [channel?.id])
+
   const send = async (e) => {
     e?.preventDefault()
     const body = text.trim()
     if (!body || !channel) return
+    if (editing) {
+      const m = editing
+      setEditing(null)
+      setText('')
+      if (body === m.text) return
+      const ok = await dispatch({ type: 'editMessage', wsId: ws.id, messageId: m.id, text: body })
+      if (!ok) { setEditing(m); setText(body) }
+      return
+    }
     setText('')
     setDivider({ channelId: channel.id, messageId: null, count: 0 }) // replying clears "New messages"
     const ok = await dispatch({ type: 'postMessage', wsId: ws.id, channelId: channel.id, text: body })
@@ -177,7 +199,7 @@ export default function Channels({ ws }) {
               const mine = m.userId === me
               const others = audience.filter((a) => a.userId !== m.userId)
               const seen = m.reads.filter((r) => others.some((o) => o.userId === r.userId)).length
-              const showMenu = canInfo(m) || canDelete(m)
+              const showMenu = canInfo(m) || canDelete(m) || canEdit(m)
               const isFirstNew = divider?.channelId === channel.id && divider.messageId === m.id
               return (
                 <Fragment key={m.id}>
@@ -186,7 +208,7 @@ export default function Channels({ ws }) {
                     <span>{divider.count} new message{divider.count === 1 ? '' : 's'}</span>
                   </div>
                 )}
-                <div className={`msg ${mine ? 'mine' : 'theirs'} ${menuFor === m.id || reactFor?.id === m.id ? 'menu-open' : ''} ${m.reactions.length ? 'has-reacts' : ''} ${i < 2 ? 'near-top' : ''}`}>
+                <div className={`msg ${mine ? 'mine' : 'theirs'} ${editing?.id === m.id ? 'editing' : ''} ${menuFor === m.id || reactFor?.id === m.id ? 'menu-open' : ''} ${m.reactions.length ? 'has-reacts' : ''} ${i < 2 ? 'near-top' : ''}`}>
                   {!mine && <Avatar user={u} />}
                   <div className="bubble">
                     <div className="meta">
@@ -199,6 +221,7 @@ export default function Channels({ ws }) {
                           {menuFor === m.id && (
                             <div className={`menu ${mine ? 'right' : ''} ${i >= channel.messages.length - 2 && channel.messages.length > 2 ? 'up' : ''}`} role="menu">
                               {canInfo(m) && <button role="menuitem" onClick={() => { setMenuFor(null); setInfoFor(m) }}>Info</button>}
+                              {canEdit(m) && <button role="menuitem" onClick={() => startEdit(m)}>Edit</button>}
                               {canDelete(m) && <button role="menuitem" className="danger" onClick={() => deleteMessage(m)}>Delete</button>}
                             </div>
                           )}
@@ -207,6 +230,7 @@ export default function Channels({ ws }) {
                     </div>
                     <p><Linkify text={m.text} /></p>
                     <div className="stamp">
+                      {m.editedAt && <span className="edited">edited</span>}
                       <time>{fmtTime(m.at)}</time>
                       {mine && <Ticks seen={seen} total={others.length} />}
                     </div>
@@ -238,6 +262,12 @@ export default function Channels({ ws }) {
           </div>
 
           <div className="composer">
+            {editing && (
+              <div className="edit-bar">
+                <span><b>Editing message</b>{editing.text}</span>
+                <button type="button" className="btn ghost sm" onClick={cancelEdit}>Cancel</button>
+              </div>
+            )}
             <form onSubmit={send}>
               <span className="composer-emoji">
                 <button type="button" className="emoji-btn" aria-label="Insert emoji" aria-expanded={composerEmoji} onClick={() => setComposerEmoji((v) => !v)}><IconSmile size={18} /></button>
@@ -248,10 +278,10 @@ export default function Channels({ ws }) {
                 rows={1}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) send(e) }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) send(e); else if (e.key === 'Escape' && editing) cancelEdit() }}
                 placeholder={`Message #${channel.name}`}
               />
-              <button className="btn blue sm" type="submit" disabled={!text.trim()}>Send</button>
+              <button className="btn blue sm" type="submit" disabled={!text.trim()}>{editing ? 'Save' : 'Send'}</button>
             </form>
             <div className="as">Enter to send · Shift+Enter for a new line</div>
           </div>

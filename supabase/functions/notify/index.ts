@@ -4,15 +4,21 @@
 //   { type: 'message' | 'dm' | 'task', id: <row id>, actor: <user id> }
 // The request carries only ids: everything else is re-read here with the service role,
 // so a forged call can at most re-send a notification for a real, recent row.
-// The app also calls it with { type: 'vapid' } to get the public push key.
+// The app also calls it with { type: 'vapid' } to get the public push key, and the database
+// calls { type: 'sweep' } every minute while pings are waiting (0017_push_retry.sql).
 //
 // Who gets a ping
 //   message → everyone who can read that channel, except the sender
 //   dm      → the recipient
 //   task    → the new assignee (unless they assigned it to themselves)
-// …only if they're offline (app closed or in the background, or silent for 90 s), turned
-// notifications on for at least one device, and weren't pinged about the same conversation
-// in the last 15 minutes (unless they've been back in the app since).
+// …only if they turned notifications on for at least one device. People who are offline (app
+// closed or in the background, or silent for 90 s) get it now. People who look online wait in
+// push_pending: if they check in again they saw it in the app; if they go quiet (phone lost
+// internet), the minute sweep sends it then. Every message pings; the phone shows one
+// notification per conversation (same tag), updated to the newest message.
+//
+// iPhones keep only the newest ping while they have no internet, so every ping also carries the
+// person's other unread conversations from the last day (`also`), and the phone shows them too.
 //
 // The app's push keys are created here on first use and kept in public.push_config
 // (0014_push_notifications.sql). Push services ask for a sender contact: the GMAIL_USER
@@ -22,8 +28,9 @@ import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { generateVapidKeys, sendPush, type VapidKeys } from './webpush.ts'
 
 const OFFLINE_AFTER_MS = 90 * 1000 // no heartbeat for this long = offline (app killed / no network)
-const THROTTLE_MS = 15 * 60 * 1000
 const MAX_AGE_MS = 15 * 60 * 1000 // ignore requests about old rows
+const PENDING_MAX_MS = 24 * 60 * 60 * 1000 // waiting pings older than this are dropped
+const UNREAD_WINDOW_MS = 24 * 60 * 60 * 1000 // unread conversations included in each ping
 
 // The app calls this function from the browser ({ type: 'vapid' }), so browsers need CORS headers
 const cors = {
@@ -38,6 +45,10 @@ const clip = (s: string, n = 180) => (s.length > n ? s.slice(0, n - 1) + '…' :
 
 type Profile = { id: string; full_name: string; email: string; last_seen_at: string | null; away?: boolean }
 type Ping = { to: Profile; threadKey: string; title: string; body: string }
+type Thread = { tag: string; title: string; body: string; count: number; at: number }
+type Sub = { id: string; user_id: string; endpoint: string; p256dh: string; auth: string }
+// deno-lint-ignore no-explicit-any
+type Admin = any
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors }) // browser preflight
@@ -55,6 +66,7 @@ Deno.serve(async (req) => {
     const keys = await vapidKeys(admin)
     return keys ? json({ publicKey: keys.publicKey }) : json({ error: 'Push is not available' }, 500)
   }
+  if (type === 'sweep') return json(await sweep(admin))
   if (!type || typeof id !== 'string') return json({ error: 'Bad request' }, 400)
 
   const profiles = async (ids: string[]) => {
@@ -103,53 +115,171 @@ Deno.serve(async (req) => {
     return json({ error: 'Unknown type' }, 400)
   }
 
-  // keep only people who are offline and weren't pinged about this just now
-  const now = Date.now()
-  const { data: logs } = pings.length
-    ? await admin.from('notification_log').select('user_id, thread_key, sent_at').in('user_id', pings.map((x) => x.to.id))
-    : { data: [] }
-  const due = pings.filter(({ to, threadKey }) => {
-    const seen = to.last_seen_at ? new Date(to.last_seen_at).getTime() : 0
-    if (!to.away && now - seen < OFFLINE_AFTER_MS) return false // in the app right now: they'll see it there
-    const last = logs?.find((l) => l.user_id === to.id && l.thread_key === threadKey)
-    if (last) {
-      const sent = new Date(last.sent_at).getTime()
-      if (now - sent < THROTTLE_MS && seen < sent) return false // already pinged, not back since
-    }
-    return true
-  })
-  if (!due.length) return json({ pushed: 0 })
-
-  // every device each person turned notifications on for
-  const { data: subs } = await admin.from('push_subscriptions').select('id, user_id, endpoint, p256dh, auth').in('user_id', due.map((x) => x.to.id))
+  // people with at least one device
+  const { data: subs } = await admin.from('push_subscriptions').select('id, user_id, endpoint, p256dh, auth').in('user_id', pings.map((x) => x.to.id))
   if (!subs?.length) return json({ pushed: 0 })
-  const keys = await vapidKeys(admin)
-  if (!keys) return json({ error: 'Push is not available' }, 500)
-  const contact = Deno.env.get('GMAIL_USER')
-  const subject = contact ? `mailto:${contact}` : Deno.env.get('SUPABASE_URL')!
 
+  // offline → send now; looks online → wait for the sweep (they may have just lost internet)
+  const now = Date.now()
+  const withDevice = pings.filter((x) => subs.some((s: Sub) => s.user_id === x.to.id))
+  const due = withDevice.filter(({ to }) => isOffline(to, now))
+  const later = withDevice.filter(({ to }) => !isOffline(to, now))
+  if (later.length) {
+    await admin.from('push_pending').insert(later.map((x) => ({ user_id: x.to.id, ping: { threadKey: x.threadKey, title: x.title, body: x.body } })))
+  }
+
+  const sender = await pushSender(admin)
+  if (!sender) return json({ error: 'Push is not available' }, 500)
   let pushed = 0
   const errors: string[] = []
   for (const ping of due) {
-    let delivered = false
-    for (const sub of subs.filter((x) => x.user_id === ping.to.id)) {
-      try {
-        const status = await sendPush(sub, { title: ping.title, body: ping.body, tag: ping.threadKey, url: '/' }, keys, subject)
-        if (status === 404 || status === 410) await admin.from('push_subscriptions').delete().eq('id', sub.id) // device gone
-        else if (status >= 200 && status < 300) { pushed++; delivered = true }
-        else errors.push(`push ${status}`)
-      } catch (e) {
-        errors.push(`push: ${e instanceof Error ? e.message : String(e)}`)
-      }
-    }
-    if (delivered) await admin.from('notification_log').upsert({ user_id: ping.to.id, thread_key: ping.threadKey, sent_at: new Date().toISOString() })
+    const r = await deliver(admin, sender, subs.filter((s: Sub) => s.user_id === ping.to.id), ping.to.id, ping.to.last_seen_at, ping)
+    pushed += r.pushed
+    errors.push(...r.errors)
   }
-  return json({ pushed, errors: errors.length ? errors : undefined })
+  return json({ pushed, waiting: later.length, errors: errors.length ? errors : undefined })
 })
 
+const isOffline = (p: { away?: boolean; last_seen_at: string | null }, now = Date.now()) =>
+  !!p.away || !p.last_seen_at || now - new Date(p.last_seen_at).getTime() >= OFFLINE_AFTER_MS
+
+type Sender = { keys: VapidKeys; subject: string }
+async function pushSender(admin: Admin): Promise<Sender | null> {
+  const keys = await vapidKeys(admin)
+  if (!keys) return null
+  const contact = Deno.env.get('GMAIL_USER')
+  return { keys, subject: contact ? `mailto:${contact}` : Deno.env.get('SUPABASE_URL')! }
+}
+
+/** Send one ping to each of a person's devices, with their other unread conversations attached. */
+// `lastSeen`: only conversations with new messages since then are attached (the ones that may
+// have been missed), so notifications someone already dismissed don't keep coming back.
+async function deliver(admin: Admin, sender: Sender, subs: Sub[], userId: string, lastSeen: string | null, ping: { threadKey: string; title: string; body: string }, unread?: Thread[]) {
+  const threads = unread ?? await unreadThreads(admin, userId)
+  const after = lastSeen ? new Date(lastSeen).getTime() : 0
+  const mine = threads.find((t) => t.tag === ping.threadKey)
+  const also = threads.filter((t) => t.tag !== ping.threadKey && t.at > after).slice(0, 4)
+    .map((t) => ({ tag: t.tag, title: t.title, body: t.count > 1 ? `${t.count} new messages · ${clip(t.body, 90)}` : clip(t.body, 110) }))
+  const payload = {
+    title: ping.title,
+    body: mine && mine.count > 1 ? `${mine.count} new messages · ${ping.body}` : ping.body,
+    tag: ping.threadKey,
+    url: '/',
+    also,
+  }
+  let pushed = 0
+  const errors: string[] = []
+  for (const sub of subs) {
+    try {
+      const status = await sendPush(sub, payload, sender.keys, sender.subject)
+      if (status === 404 || status === 410) await admin.from('push_subscriptions').delete().eq('id', sub.id) // device gone
+      else if (status >= 200 && status < 300) pushed++
+      else errors.push(`push ${status}`)
+    } catch (e) {
+      errors.push(`push: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  return { pushed, errors }
+}
+
+/** Someone's unread conversations from the last day, newest first. */
+async function unreadThreads(admin: Admin, uid: string): Promise<Thread[]> {
+  const since = new Date(Date.now() - UNREAD_WINDOW_MS).toISOString()
+  const out: Thread[] = []
+  const names = new Map<string, string>()
+  const nameFor = async (ids: string[]) => {
+    const need = [...new Set(ids)].filter((x) => x && !names.has(x))
+    if (!need.length) return
+    const { data } = await admin.from('profiles').select('id, full_name, email').in('id', need)
+    for (const p of data ?? []) names.set(p.id, p.full_name || p.email?.split('@')[0] || 'Someone')
+  }
+
+  // private messages
+  const { data: dms } = await admin.from('direct_messages').select('sender_id, body, created_at')
+    .eq('recipient_id', uid).is('read_at', null).gte('created_at', since).order('created_at', { ascending: false }).limit(300)
+  await nameFor((dms ?? []).map((d: { sender_id: string }) => d.sender_id))
+  const byDm = new Map<string, Thread>()
+  for (const d of dms ?? []) {
+    const t = byDm.get(d.sender_id)
+    if (t) t.count++
+    else byDm.set(d.sender_id, { tag: `dm:${d.sender_id}`, title: names.get(d.sender_id) || 'Someone', body: d.body, count: 1, at: new Date(d.created_at).getTime() })
+  }
+  out.push(...byDm.values())
+
+  // channel messages they can read and haven't seen
+  const { data: mems } = await admin.from('workspace_members').select('workspace_id, role, perms').eq('user_id', uid)
+  if (mems?.length) {
+    const { data: chans } = await admin.from('channels').select('id, name, is_private, workspace_id').in('workspace_id', mems.map((m: { workspace_id: string }) => m.workspace_id))
+    const visible = (chans ?? []).filter((c: { is_private: boolean; workspace_id: string }) => {
+      const m = mems.find((x: { workspace_id: string }) => x.workspace_id === c.workspace_id)
+      return !c.is_private || m?.role === 'owner' || m?.perms?.manageChannels === true
+    })
+    if (visible.length) {
+      const { data: msgs } = await admin.from('messages').select('id, channel_id, user_id, body, created_at')
+        .in('channel_id', visible.map((c: { id: string }) => c.id)).neq('user_id', uid).gte('created_at', since)
+        .order('created_at', { ascending: false }).limit(300)
+      if (msgs?.length) {
+        const { data: reads } = await admin.from('message_reads').select('message_id').eq('user_id', uid).in('message_id', msgs.map((m: { id: string }) => m.id))
+        const seen = new Set((reads ?? []).map((r: { message_id: string }) => r.message_id))
+        const unseen = msgs.filter((m: { id: string }) => !seen.has(m.id))
+        await nameFor(unseen.map((m: { user_id: string }) => m.user_id))
+        const byCh = new Map<string, Thread>()
+        for (const m of unseen) {
+          const t = byCh.get(m.channel_id)
+          if (t) t.count++
+          else {
+            const ch = visible.find((c: { id: string }) => c.id === m.channel_id)
+            byCh.set(m.channel_id, { tag: `ch:${m.channel_id}`, title: `${names.get(m.user_id) || 'Someone'} in #${ch?.name}`, body: m.body, count: 1, at: new Date(m.created_at).getTime() })
+          }
+        }
+        out.push(...byCh.values())
+      }
+    }
+  }
+  return out.sort((a, b) => b.at - a.at)
+}
+
+/** Every minute while pings wait: send the ones whose person went quiet, drop the ones they saw. */
+async function sweep(admin: Admin) {
+  const { data: rows } = await admin.from('push_pending')
+    .select('id, user_id, ping, created_at, profiles!inner(last_seen_at, away)').order('created_at').limit(500)
+  if (!rows?.length) return { swept: 0 }
+  const now = Date.now()
+  const drop: number[] = []
+  const send = new Map<string, { id: number; ping: { threadKey: string; title: string; body: string } }[]>()
+  const seenAt = new Map<string, string | null>()
+  for (const r of rows) {
+    const p = r.profiles as { last_seen_at: string | null; away: boolean }
+    const made = new Date(r.created_at).getTime()
+    seenAt.set(r.user_id, p.last_seen_at)
+    if (now - made > PENDING_MAX_MS) drop.push(r.id) // too old
+    else if (p.last_seen_at && new Date(p.last_seen_at).getTime() >= made) drop.push(r.id) // checked in since: saw it
+    else if (isOffline(p, now)) (send.get(r.user_id) ?? send.set(r.user_id, []).get(r.user_id)!).push({ id: r.id, ping: r.ping })
+    // else: still looks online and hasn't checked in yet; look again next minute
+  }
+  for (const list of send.values()) drop.push(...list.map((x) => x.id))
+  if (drop.length) await admin.from('push_pending').delete().in('id', drop)
+  if (!send.size) return { swept: drop.length, pushed: 0 }
+
+  const sender = await pushSender(admin)
+  if (!sender) return { error: 'Push is not available' }
+  const { data: subs } = await admin.from('push_subscriptions').select('id, user_id, endpoint, p256dh, auth').in('user_id', [...send.keys()])
+  let pushed = 0
+  for (const [uid, list] of send) {
+    const devices = (subs ?? []).filter((s: Sub) => s.user_id === uid)
+    if (!devices.length) continue
+    const unread = await unreadThreads(admin, uid)
+    const newestFirst = list.map((x) => x.ping).reverse()
+    // tasks: each one; chats: the newest still-unread one (it carries the others in `also`)
+    const tasks = newestFirst.filter((p) => p.threadKey.startsWith('task:'))
+    const chat = newestFirst.find((p) => !p.threadKey.startsWith('task:') && unread.some((t) => t.tag === p.threadKey))
+    for (const ping of [...(chat ? [chat] : []), ...tasks]) pushed += (await deliver(admin, sender, devices, uid, seenAt.get(uid) ?? null, ping, unread)).pushed
+  }
+  return { swept: drop.length, pushed }
+}
+
 /** The app's push keys: read from public.push_config, created on first use. */
-// deno-lint-ignore no-explicit-any
-async function vapidKeys(admin: any): Promise<VapidKeys | null> {
+async function vapidKeys(admin: Admin): Promise<VapidKeys | null> {
   const read = async () => {
     const { data } = await admin.from('push_config').select('public_key, private_jwk').eq('id', 1).maybeSingle()
     return data ? { publicKey: data.public_key as string, privateJwk: data.private_jwk as JsonWebKey } : null

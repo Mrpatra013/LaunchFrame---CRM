@@ -6,7 +6,7 @@
 //
 // Actions (POST JSON, called with the signed-in owner's session):
 //   { action: 'create',  workspaceId, email, password, fullName, perms }
-//   { action: 'add',     workspaceId, userId, perms }  existing teammate → another workspace
+//   { action: 'add',     workspaceId, userId, perms }  existing person → another workspace
 //   { action: 'password', userId, password }           set a new password
 //   { action: 'remove',  workspaceId, userId }         remove; deletes the login if no workspaces remain
 //
@@ -97,14 +97,36 @@ Deno.serve(async (req) => {
       return json({ ok: true, userId: created.user.id, email })
     }
 
+    // Founder: can add anyone; an existing co-founder joins as co-founder (the founder chose them).
+    // Co-founder: can add people they already work with, always as a teammate (only the founder
+    // picks co-founders). Nobody already in the workspace can be added again, so a co-founder is
+    // never quietly turned back into a teammate.
     case 'add': {
       if (!(await ownsWorkspace(body.workspaceId))) return fail('Workspace not found', 404)
-      if (!(await ownsTeammate(body.userId))) return fail('Teammate not found', 404)
+      if (typeof body.userId !== 'string' || body.userId === callerId) return fail('Teammate not found', 404)
+      const [{ data: caller }, { data: target }, { data: already }] = await Promise.all([
+        admin.from('profiles').select('is_founder').eq('id', callerId).single(),
+        admin.from('profiles').select('id, is_owner, is_founder').eq('id', body.userId).maybeSingle(),
+        admin.from('workspace_members').select('role').eq('workspace_id', body.workspaceId).eq('user_id', body.userId).maybeSingle(),
+      ])
+      if (!target || target.is_founder) return fail('Teammate not found', 404)
+      if (already) return fail('They’re already in this workspace', 409)
+      const isFounder = caller?.is_founder === true
+      if (!isFounder) {
+        // must share a workspace with the caller
+        const { data: mine } = await admin.from('workspace_members').select('workspace_id').eq('user_id', callerId)
+        const ids = (mine ?? []).map((r) => r.workspace_id)
+        const { count } = ids.length
+          ? await admin.from('workspace_members').select('*', { count: 'exact', head: true }).eq('user_id', body.userId).in('workspace_id', ids)
+          : { count: 0 }
+        if (!count) return fail('Teammate not found', 404)
+      }
+      const role = isFounder && target.is_owner ? 'owner' : 'member'
       const { error } = await admin
         .from('workspace_members')
-        .upsert({ workspace_id: body.workspaceId, user_id: body.userId, role: 'member', perms: cleanPerms(body.perms) }, { onConflict: 'workspace_id,user_id' })
+        .insert({ workspace_id: body.workspaceId, user_id: body.userId, role, perms: cleanPerms(body.perms) })
       if (error) return fail(error.message, 500)
-      return json({ ok: true })
+      return json({ ok: true, role })
     }
 
     case 'password': {
