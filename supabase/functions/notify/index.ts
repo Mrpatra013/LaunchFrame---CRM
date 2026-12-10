@@ -8,7 +8,7 @@
 // calls { type: 'sweep' } every minute while pings are waiting (0017_push_retry.sql).
 //
 // Who gets a ping
-//   message → everyone who can read that channel, except the sender
+//   message → everyone who can read that channel, except the sender ("… mentioned you" if @named)
 //   dm      → the recipient (private chats are per workspace: 0019_dm_per_workspace.sql)
 //   task    → the new assignee (unless they assigned it to themselves)
 // …only if they turned notifications on for at least one device. People who are offline (app
@@ -92,7 +92,8 @@ Deno.serve(async (req) => {
       .map((x) => x.user_id)
     const [sender] = await profiles([m.user_id])
     for (const p of await profiles(audience)) {
-      pings.push({ to: p, threadKey: `ch:${m.channel_id}`, title: `${nameOf(sender)} in #${ch?.name}`, body: clip(m.body) })
+      const said = mentions(m.body, nameOf(p)) ? 'mentioned you in' : 'in'
+      pings.push({ to: p, threadKey: `ch:${m.channel_id}`, title: `${nameOf(sender)} ${said} #${ch?.name}`, body: clip(m.body) })
     }
   } else if (type === 'dm') {
     const { data: d } = await admin.from('direct_messages').select('id, workspace_id, sender_id, recipient_id, body, created_at, read_at').eq('id', id).maybeSingle()
@@ -139,6 +140,12 @@ Deno.serve(async (req) => {
   }
   return json({ pushed, waiting: later.length, errors: errors.length ? errors : undefined })
 })
+
+/** "@Name" in a message, as the app matches it (case doesn't matter; @ starts a word). */
+const mentions = (text: string, name: string) => {
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(^|\\s)@${esc}(?=$|[\\s.,!?;:)\\]'"])`, 'i').test(text)
+}
 
 const isOffline = (p: { away?: boolean; last_seen_at: string | null }, now = Date.now()) =>
   !!p.away || !p.last_seen_at || now - new Date(p.last_seen_at).getTime() >= OFFLINE_AFTER_MS

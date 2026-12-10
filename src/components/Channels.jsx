@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { can, roleTag, unseenIn, useStore } from '../store.jsx'
-import { Avatar, CAN_AUTOFOCUS, EmojiPicker, Linkify, Modal, QUICK_REACTIONS, dayLabel, fmtTime, insertAtCursor, useConfirm } from './ui.jsx'
+import { Avatar, CAN_AUTOFOCUS, EmojiPicker, Modal, MessageText, QUICK_REACTIONS, dayLabel, fmtTime, insertAtCursor, mentionAtCursor, useConfirm } from './ui.jsx'
 import { IconCheck, IconChecks, IconHash, IconLock, IconMoreVertical, IconPlus, IconSmile, IconX } from './Icons.jsx'
 
 /** Teammates can delete their own messages for this long; the owner can delete any message, any time. */
@@ -24,6 +24,8 @@ export default function Channels({ ws }) {
   const [infoFor, setInfoFor] = useState(null) // message shown in the Info panel
   const [editing, setEditing] = useState(null) // your message being edited in the composer
   const [replyTo, setReplyTo] = useState(null) // message being replied to
+  const [mention, setMention] = useState(null) // { start, query } while typing @name
+  const [mentionIdx, setMentionIdx] = useState(0)
   const [renaming, setRenaming] = useState(false)
   const [chanMenu, setChanMenu] = useState(false) // channel ⋮ menu (Rename / Delete)
   // "New messages" divider: the first message you hadn't seen when you opened the channel.
@@ -161,6 +163,27 @@ export default function Channels({ ws }) {
   }
 
   const audience = channel ? audienceOf(ws, channel) : []
+  // @mentions: anyone in this workspace (highlighting); the picker offers people who can see this channel
+  const people = ws.members.map((m) => ({ id: m.userId, name: state.users[m.userId]?.name })).filter((p) => p.name)
+  const mentionable = audience.filter((a) => a.userId !== me).map((a) => state.users[a.userId]).filter(Boolean)
+  const q = mention?.query.toLowerCase() || ''
+  const suggestions = mention
+    ? mentionable
+      .filter((u) => !q || u.name.toLowerCase().includes(q) || u.username?.toLowerCase().startsWith(q))
+      .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name))
+      .slice(0, 6)
+    : []
+  const trackMention = (el) => { const m = mentionAtCursor(el.value, el.selectionStart); setMention(m); if (!m) setMentionIdx(0) }
+  const pickMention = (u) => {
+    const el = composerRef.current
+    const caret = el?.selectionStart ?? text.length
+    const next = `${text.slice(0, mention.start)}@${u.name} ${text.slice(caret)}`
+    const pos = mention.start + u.name.length + 2
+    setText(next)
+    setMention(null)
+    setMentionIdx(0)
+    requestAnimationFrame(() => { if (el) { el.focus(); el.setSelectionRange(pos, pos) } })
+  }
 
   return (
     <>
@@ -257,7 +280,7 @@ export default function Channels({ ws }) {
                       </button>
                     )}
                     {m.replyTo && !quoted && <div className="quote"><span>Replying to an earlier message</span></div>}
-                    <p><Linkify text={m.text} /></p>
+                    <p><MessageText text={m.text} people={people} me={me} /></p>
                     <div className="stamp">
                       {m.editedAt && <span className="edited">edited</span>}
                       <time>{new Date(m.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time>
@@ -303,6 +326,18 @@ export default function Channels({ ws }) {
                 <button type="button" className="btn ghost sm" onClick={cancelEdit}>Cancel</button>
               </div>
             )}
+            {suggestions.length > 0 && (
+              <div className="mention-pop" role="listbox" aria-label="Mention someone">
+                {suggestions.map((u, i) => (
+                  <button key={u.id} type="button" role="option" aria-selected={i === Math.min(mentionIdx, suggestions.length - 1)}
+                    className={i === Math.min(mentionIdx, suggestions.length - 1) ? 'on' : ''}
+                    onMouseDown={(e) => { e.preventDefault(); pickMention(u) }} onMouseEnter={() => setMentionIdx(i)}>
+                    <Avatar user={u} size="sm" status={false} />
+                    <span>{u.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             <form onSubmit={send}>
               <span className="composer-emoji">
                 <button type="button" className="emoji-btn" aria-label="Insert emoji" aria-expanded={composerEmoji} onClick={() => setComposerEmoji((v) => !v)}><IconSmile size={18} /></button>
@@ -312,9 +347,19 @@ export default function Channels({ ws }) {
                 ref={composerRef}
                 rows={1}
                 value={text}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) send(e); else if (e.key === 'Escape') { if (editing) cancelEdit(); else setReplyTo(null) } }}
-                placeholder={`Message #${channel.name}`}
+                onChange={(e) => { setText(e.target.value); trackMention(e.target) }}
+                onSelect={(e) => trackMention(e.target)}
+                onBlur={() => setTimeout(() => setMention(null), 150)}
+                onKeyDown={(e) => {
+                  if (suggestions.length) {
+                    if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIdx((i) => (i + 1) % suggestions.length); return }
+                    if (e.key === 'ArrowUp') { e.preventDefault(); setMentionIdx((i) => (i - 1 + suggestions.length) % suggestions.length); return }
+                    if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') { e.preventDefault(); pickMention(suggestions[Math.min(mentionIdx, suggestions.length - 1)]); return }
+                    if (e.key === 'Escape') { e.preventDefault(); setMention(null); return }
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey) send(e); else if (e.key === 'Escape') { if (editing) cancelEdit(); else setReplyTo(null) }
+                }}
+                placeholder={`Message #${channel.name} · @ to mention`}
               />
               <button className="btn blue sm" type="submit" disabled={!text.trim()}>{editing ? 'Save' : 'Send'}</button>
             </form>

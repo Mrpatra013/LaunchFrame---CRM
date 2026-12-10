@@ -45,6 +45,10 @@ Workspaces, teammates with roles and permissions, channels for chat, and tasks w
 - ⋮ → Reply on any message (channels and Inbox) quotes it above your message, like WhatsApp. Tap the quote to jump to the original. Replies must stay in the same channel or conversation (checked by the database, 0018). If the original is deleted, the quote disappears.
 - Each workspace is a private space. Its Inbox lists only that workspace's members and only the private messages sent in that workspace (`direct_messages.workspace_id`, 0019). Talking to the same person in another workspace is a separate conversation there. Messages from before 0019 were filed under the oldest workspace the two people share.
 
+## @mentions (channels)
+
+- Type `@` in a channel to pick someone who can see that channel (arrows + Enter/Tab, or click). Mentions are plain text (`@Ranit`) and are highlighted in messages; mentions of you stand out. A mentioned person's phone ping reads "Sahil mentioned you in #general". Helpers: `MessageText`, `mentionAtCursor`, `mentionRegex` in `src/components/ui.jsx`; `mentions()` in the notify function.
+
 ## Editing messages
 
 - Anyone can edit their own messages (channels and Inbox) for 15 minutes after sending: ⋮ → Edit. Edited messages show "edited". Edits don't send notifications. The time limit is checked on the server (`edit_message` / `edit_dm` in 0016).

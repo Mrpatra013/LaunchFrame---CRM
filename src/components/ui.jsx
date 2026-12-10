@@ -101,6 +101,50 @@ export function Linkify({ text }) {
     : <span key={i}>{p.text}</span>)
 }
 
+/* ---------- @mentions (channels) ----------
+ * Stored as plain text, "@Ranit". A mention counts when "@" starts a word and is followed by
+ * a member's full name (longest names first, so "@Ranit Das" beats "@Ranit").
+ */
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+export function mentionRegex(people) {
+  const names = [...new Set(people.map((p) => p.name).filter(Boolean))].sort((a, b) => b.length - a.length)
+  if (!names.length) return null
+  return new RegExp(`(^|\\s)@(${names.map(escapeRe).join('|')})(?=$|[\\s.,!?;:)\\]'"])`, 'gi')
+}
+/** Ids of the people @mentioned in a text. */
+export function mentionedIds(text, people) {
+  const re = mentionRegex(people)
+  if (!re) return []
+  const ids = new Set()
+  for (const m of text.matchAll(re)) {
+    const p = people.find((x) => x.name.toLowerCase() === m[2].toLowerCase())
+    if (p) ids.add(p.id)
+  }
+  return [...ids]
+}
+/** The @word being typed just before the cursor, if any: { start, query }. */
+export function mentionAtCursor(text, caret) {
+  const m = text.slice(0, caret).match(/(^|\s)@([^\s@]{0,30}(?: [^\s@]{1,30})?)$/)
+  if (!m) return null
+  return { start: caret - m[2].length - 1, query: m[2] }
+}
+/** Message text with @mentions highlighted (yours stand out) and links clickable. */
+export function MessageText({ text, people = [], me }) {
+  const re = mentionRegex(people)
+  if (!re) return <Linkify text={text} />
+  const out = []
+  let last = 0
+  for (const m of text.matchAll(re)) {
+    const at = m.index + m[1].length
+    if (at > last) out.push(<Linkify key={`t${last}`} text={text.slice(last, at)} />)
+    const p = people.find((x) => x.name.toLowerCase() === m[2].toLowerCase())
+    out.push(<span key={`m${at}`} className={`mention ${p?.id === me ? 'me' : ''}`}>@{p?.name || m[2]}</span>)
+    last = at + 1 + m[2].length
+  }
+  if (last < text.length) out.push(<Linkify key={`t${last}`} text={text.slice(last)} />)
+  return out
+}
+
 /**
  * In-app confirmation instead of the browser's confirm().
  *   const [confirmNode, ask] = useConfirm()
