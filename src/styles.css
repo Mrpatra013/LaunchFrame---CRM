@@ -789,20 +789,28 @@ fieldset { width: 100%; min-width: 0; max-width: 100%; }
 .stamp .edited { font-size: 11px; font-style: italic; opacity: .72; margin-right: 4px; }
 .msg.editing .bubble { outline: 2px solid var(--blue); outline-offset: 2px; }
 
-/* replies (like WhatsApp): the quoted message inside a bubble */
-.msg .quote { all: unset; box-sizing: border-box; display: block; width: 100%; margin: 4px 0 6px; padding: 6px 10px; border-left: 3px solid var(--blue); border-radius: 8px; background: rgba(31, 55, 240, .07); cursor: pointer; font-size: 13px; line-height: 1.35; }
-.msg .quote b { display: block; color: var(--blue); font-size: 12px; font-weight: 600; }
-.msg .quote span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--ink-3); white-space: pre-wrap; word-break: break-word; }
+/* replies (like WhatsApp): a small quote card at the top of the bubble */
+.msg .quote { all: unset; box-sizing: border-box; display: block; width: 100%; margin: 2px 0 4px; padding: 3px 8px 4px; border-left: 3px solid var(--blue); border-radius: 6px; background: rgba(13, 13, 22, .05); cursor: pointer; line-height: 1.3; }
+.msg .quote b { display: block; color: var(--blue); font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg .quote span { display: block; font-size: 12.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg .quote:hover { background: rgba(13, 13, 22, .08); }
 div.quote { cursor: default; }
-.msg.mine .quote { background: rgba(255, 255, 255, .16); border-left-color: var(--white); }
+.msg.mine .quote { background: rgba(0, 0, 0, .14); border-left-color: rgba(255, 255, 255, .85); }
+.msg.mine .quote:hover { background: rgba(0, 0, 0, .2); }
 .msg.mine .quote b { color: var(--white); }
-.msg.mine .quote span { color: rgba(255, 255, 255, .82); }
-.msg.mine .quote, .msg.mine p { margin-right: 0; }
-.msg.mine .quote { width: calc(100% - 24px); }
+.msg.mine .quote span { color: rgba(255, 255, 255, .8); }
+.msg.mine .quote, .inbox .msg.theirs .quote { width: calc(100% - 22px); } /* room for the ⋮ */
 .reply-bar b { color: var(--blue); }
+.edit-bar.reply-bar { padding: 5px 6px 5px 10px; gap: 8px; margin-bottom: 6px; border-radius: 6px; }
+.reply-bar span { font-size: 12.5px; line-height: 1.3; }
+.reply-bar span b { display: block; font-size: 11.5px; margin: 0; }
+.reply-x { all: unset; cursor: pointer; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: var(--ink-3); flex: none; }
+.reply-x:hover { background: rgba(13, 13, 22, .08); color: var(--ink); }
 @keyframes msg-flash { 0%, 40% { background: rgba(31, 55, 240, .14); } 100% { background: transparent; } }
 .msg.flash { animation: msg-flash 1.4s ease-out; border-radius: 12px; }
 /* Inbox: their messages get the ⋮ (Reply) in the corner, like your own */
 .inbox .msg.theirs .meta { position: absolute; top: 5px; right: 5px; }
 .inbox .msg.theirs p { padding-right: 24px; }
 .inbox .msg.theirs .msg-dots { color: var(--ink-3); }
+/* a reply is never squeezed by a short answer ("ok"): the bubble widens for the quote */
+.msg .bubble:has(> .quote) { min-width: min(220px, 100%); }

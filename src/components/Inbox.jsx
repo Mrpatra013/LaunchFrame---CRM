@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { inboxPeopleIds, lastSeenLabel, unreadDms, useStore } from '../store.jsx'
 import { Avatar, EmojiPicker, Linkify, fmtTime, insertAtCursor, useConfirm } from './ui.jsx'
-import { IconArrowLeft, IconCheck, IconChecks, IconLock, IconMoreVertical, IconSearch, IconSmile } from './Icons.jsx'
+import { IconArrowLeft, IconCheck, IconChecks, IconLock, IconMoreVertical, IconSearch, IconSmile, IconX } from './Icons.jsx'
 
 /** Senders can delete their own private messages for this long (same as channels). */
 const DELETE_WINDOW_MS = 5 * 60 * 60 * 1000
@@ -264,7 +264,7 @@ export default function Inbox({ ws }) {
             {replyTo && !editing && (
               <div className="edit-bar reply-bar">
                 <span><b>Replying to {replyTo.from === me ? 'yourself' : whoName(replyTo.from)}</b>{replyTo.text}</span>
-                <button type="button" className="btn ghost sm" onClick={() => setReplyTo(null)}>Cancel</button>
+                <button type="button" className="reply-x" aria-label="Cancel reply" title="Cancel reply" onClick={() => setReplyTo(null)}><IconX size={16} /></button>
               </div>
             )}
             {editing && (

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { can, roleTag, unseenIn, useStore } from '../store.jsx'
 import { Avatar, CAN_AUTOFOCUS, EmojiPicker, Linkify, Modal, QUICK_REACTIONS, fmtTime, insertAtCursor, useConfirm } from './ui.jsx'
-import { IconCheck, IconChecks, IconHash, IconLock, IconMoreVertical, IconPlus, IconSmile } from './Icons.jsx'
+import { IconCheck, IconChecks, IconHash, IconLock, IconMoreVertical, IconPlus, IconSmile, IconX } from './Icons.jsx'
 
 /** Teammates can delete their own messages for this long; the owner can delete any message, any time. */
 const DELETE_WINDOW_MS = 5 * 60 * 60 * 1000
@@ -292,7 +292,7 @@ export default function Channels({ ws }) {
             {replyTo && !editing && (
               <div className="edit-bar reply-bar">
                 <span><b>Replying to {replyTo.userId === me ? 'yourself' : state.users[replyTo.userId]?.name || 'Former member'}</b>{replyTo.text}</span>
-                <button type="button" className="btn ghost sm" onClick={() => setReplyTo(null)}>Cancel</button>
+                <button type="button" className="reply-x" aria-label="Cancel reply" title="Cancel reply" onClick={() => setReplyTo(null)}><IconX size={16} /></button>
               </div>
             )}
             {editing && (
