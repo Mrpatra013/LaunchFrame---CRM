@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import App from './App.jsx'
 import { StoreProvider } from './store.jsx'
 import { isConfigured } from './lib/supabase.js'
+import { registerWorker } from './lib/push.js'
 import './styles.css'
 
 function SetupNeeded() {
@@ -15,6 +16,8 @@ function SetupNeeded() {
     </div>
   )
 }
+
+registerWorker()
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>

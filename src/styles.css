@@ -769,3 +769,15 @@ fieldset { width: 100%; min-width: 0; max-width: 100%; }
 .inbox-head p { gap: 10px; }
 .inbox-private-note { display: inline-flex; align-items: center; gap: 4px; }
 .person .status-line { margin-top: 2px; }
+
+/* ---------- phone notifications dialog ---------- */
+.push-dialog { display: grid; gap: 12px; font-size: 14px; line-height: 1.5; }
+.push-dialog p { margin: 0; }
+.push-state { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; padding: 8px 12px; border-radius: 99px; background: var(--cream); justify-self: start; }
+.push-state i { width: 9px; height: 9px; border-radius: 50%; background: #a3a3a3; }
+.push-state.on i { background: #22c55e; }
+.push-steps { background: var(--cream); border-radius: 12px; padding: 12px 14px; }
+.push-steps ol { margin: 8px 0 6px; padding-left: 20px; display: grid; gap: 4px; }
+.push-error { color: #c2410c; font-weight: 600; }
+.push-done { color: #15803d; font-weight: 600; }
+.push-dialog .small { font-size: 12.5px; }

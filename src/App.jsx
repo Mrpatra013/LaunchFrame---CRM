@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { can, unreadDms, unseenTotal, useStore, useWorkspace } from './store.jsx'
 import Login from './components/Login.jsx'
 import { Avatar, CAN_AUTOFOCUS, Modal } from './components/ui.jsx'
-import { IconArrowRight, IconLogOut, IconMenu, IconPlus, IconX } from './components/Icons.jsx'
+import { IconArrowRight, IconBell, IconLogOut, IconMenu, IconPlus, IconX } from './components/Icons.jsx'
+import PushSettings from './components/PushSettings.jsx'
 import Overview from './components/Overview.jsx'
 import Members from './components/Members.jsx'
 import Channels from './components/Channels.jsx'
@@ -39,6 +40,7 @@ function Shell() {
   const [tab, setTab] = useState('overview')
   const [creating, setCreating] = useState(false)
   const [railOpen, setRailOpen] = useState(false)
+  const [pushOpen, setPushOpen] = useState(false)
 
   useEffect(() => setRailOpen(false), [state.activeWorkspaceId])
   // Escape closes the sidebar on small screens
@@ -87,6 +89,7 @@ function Shell() {
             <b>{state.me?.name}</b>
             <span>{state.me?.isFounder ? 'Founder' : state.me?.isOwner || ws?.myRole === 'owner' ? 'Co-founder' : 'Teammate'}</span>
           </div>
+          <button className="icon-btn" title="Phone notifications" aria-label="Phone notifications" onClick={() => setPushOpen(true)}><IconBell size={16} /></button>
           <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={() => dispatch({ type: 'signOut' })}><IconLogOut size={16} /></button>
         </div>
       </aside>
@@ -157,6 +160,7 @@ function Shell() {
         )}
       </main>
 
+      {pushOpen && <PushSettings onClose={() => setPushOpen(false)} />}
       {creating && state.me?.isOwner && <CreateWorkspace onClose={() => setCreating(false)} onDone={() => { setCreating(false); setTab('members') }} />}
     </div>
   )

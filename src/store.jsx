@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
+import { disablePush } from './lib/push.js'
 
 /* ------------------------------------------------------------------ *
  * Supabase-backed store. Components read `state` and call
@@ -513,6 +514,7 @@ export function StoreProvider({ children }) {
       }
 
       case 'signOut':
+        await disablePush() // the next person on this device must not get your pings
         await supabase.auth.signOut()
         setActiveId(null)
         return true

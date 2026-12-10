@@ -13,7 +13,7 @@ Workspaces, teammates with roles and permissions, channels for chat, and tasks w
 
 ## Setup (already done for the current project)
 
-1. Supabase project → SQL Editor: run [`0001_init.sql`](supabase/migrations/0001_init.sql), [`0002_private_team.sql`](supabase/migrations/0002_private_team.sql), [`0003_member_perms.sql`](supabase/migrations/0003_member_perms.sql), [`0004_message_delete.sql`](supabase/migrations/0004_message_delete.sql), [`0005_message_reads.sql`](supabase/migrations/0005_message_reads.sql), [`0006_rename_channels.sql`](supabase/migrations/0006_rename_channels.sql), [`0007_tasks_view_only.sql`](supabase/migrations/0007_tasks_view_only.sql), [`0008_message_reactions.sql`](supabase/migrations/0008_message_reactions.sql), then [`0009_co_owners.sql`](supabase/migrations/0009_co_owners.sql), [`0010_cofounder_view.sql`](supabase/migrations/0010_cofounder_view.sql), [`0011_direct_messages.sql`](supabase/migrations/0011_direct_messages.sql), [`0012_start_task.sql`](supabase/migrations/0012_start_task.sql), then [`0013_notifications.sql`](supabase/migrations/0013_notifications.sql).
+1. Supabase project → SQL Editor: run [`0001_init.sql`](supabase/migrations/0001_init.sql), [`0002_private_team.sql`](supabase/migrations/0002_private_team.sql), [`0003_member_perms.sql`](supabase/migrations/0003_member_perms.sql), [`0004_message_delete.sql`](supabase/migrations/0004_message_delete.sql), [`0005_message_reads.sql`](supabase/migrations/0005_message_reads.sql), [`0006_rename_channels.sql`](supabase/migrations/0006_rename_channels.sql), [`0007_tasks_view_only.sql`](supabase/migrations/0007_tasks_view_only.sql), [`0008_message_reactions.sql`](supabase/migrations/0008_message_reactions.sql), then [`0009_co_owners.sql`](supabase/migrations/0009_co_owners.sql), [`0010_cofounder_view.sql`](supabase/migrations/0010_cofounder_view.sql), [`0011_direct_messages.sql`](supabase/migrations/0011_direct_messages.sql), [`0012_start_task.sql`](supabase/migrations/0012_start_task.sql), [`0013_notifications.sql`](supabase/migrations/0013_notifications.sql), then [`0014_push_notifications.sql`](supabase/migrations/0014_push_notifications.sql).
 2. Edge Functions → Deploy a new function → via editor: name `manage-member`, paste [`supabase/functions/manage-member/index.ts`](supabase/functions/manage-member/index.ts), then click Deploy.
 3. Authentication → Sign In / Providers: turn **off** "Allow new users to sign up" and "Confirm email".
 4. Authentication → Users → **Add user → Create new user**: your email + password, with "Auto Confirm User" ticked. This first account becomes the owner.
@@ -35,6 +35,14 @@ Workspaces, teammates with roles and permissions, channels for chat, and tasks w
 - How it works: database triggers call the `notify` Edge Function through `pg_net` with just the row id; the function re-reads everything with the service role and sends through Gmail SMTP (port 465).
 - Setup: deploy `supabase/functions/notify` with **Verify JWT off**, fill `private.settings` (function URL + publishable key), and add the Edge Function secrets `GMAIL_USER` and `GMAIL_APP_PASSWORD` (a Google app password). Optional `APP_URL` adds an "Open LaunchFrame" button.
 - Username-only logins (no real email) don't get emails.
+
+## Phone push notifications
+
+- The bell in the sidebar footer opens **Phone notifications** → "Turn on for this device". Each person turns it on once on every phone or computer they use.
+- **iPhone:** works only after Safari → Share → **Add to Home Screen** (iOS 16.4+), then opening LaunchFrame from that icon. **Android:** works in Chrome directly.
+- Same events and rules as the emails (offline only, max one per conversation every 15 minutes). People with username-only logins get pings even though they get no email.
+- Tapping a notification opens the app. Signing out removes that device, so the next person on it doesn't get your pings.
+- How it works: the app is installable (`public/manifest.webmanifest`, icons, `public/sw.js` shows the notifications). Devices are saved with `save_push_subscription()` into `push_subscriptions` (server-only table). The `notify` function sends the pings with its own Web Push code (`supabase/functions/notify/webpush.ts`, standard encryption + VAPID, no outside library). The app's push keys are created automatically on first use and kept in `push_config`, which only the server can read.
 
 ## Start button (task workflow)
 

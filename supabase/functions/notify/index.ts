@@ -17,9 +17,14 @@
 //   GMAIL_USER          the Gmail address emails are sent from
 //   GMAIL_APP_PASSWORD  a Google "app password" for that account (not the normal password)
 //   APP_URL             optional: link to the app, shown as a button in each email
+//
+// Phone push (0014_push_notifications.sql): each offline person also gets a push on every
+// device they turned on. The app's push keys are created here on first use and stored in
+// public.push_config. The app asks for the public key with { type: 'vapid' }.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import nodemailer from 'npm:nodemailer@6.9.16'
+import { generateVapidKeys, sendPush, type VapidKeys } from './webpush.ts'
 
 const OFFLINE_AFTER_MS = 3 * 60 * 1000
 const THROTTLE_MS = 15 * 60 * 1000
@@ -32,22 +37,27 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 const clip = (s: string, n = 600) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 
 type Profile = { id: string; full_name: string; email: string; last_seen_at: string | null }
-type Mail = { to: Profile; subject: string; heading: string; lines: string[]; quote?: string; threadKey: string }
+type Mail = { to: Profile; subject: string; heading: string; lines: string[]; quote?: string; threadKey: string; push: { title: string; body: string } }
 
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
   const user = Deno.env.get('GMAIL_USER')
   const pass = Deno.env.get('GMAIL_APP_PASSWORD')?.replace(/\s+/g, '')
-  if (!user || !pass) return json({ skipped: 'Gmail is not set up yet' })
   const appUrl = Deno.env.get('APP_URL') || ''
 
   const body = await req.json().catch(() => ({}))
   const { type, id } = body as { type?: string; id?: string }
-  if (!type || typeof id !== 'string') return json({ error: 'Bad request' }, 400)
 
   const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
     auth: { autoRefreshToken: false, persistSession: false },
   })
+
+  // the app asks for the public push key before turning notifications on (it's public by design)
+  if (type === 'vapid') {
+    const keys = await vapidKeys(admin)
+    return keys ? json({ publicKey: keys.publicKey }) : json({ error: 'Push is not available' }, 500)
+  }
+  if (!type || typeof id !== 'string') return json({ error: 'Bad request' }, 400)
   const profiles = async (ids: string[]) => {
     if (!ids.length) return [] as Profile[]
     const { data } = await admin.from('profiles').select('id, full_name, email, last_seen_at').in('id', ids)
@@ -78,6 +88,7 @@ Deno.serve(async (req) => {
         heading: `New message in #${ch?.name}`,
         lines: [`${esc(nameOf(sender))} posted in <b>#${esc(ch?.name ?? '')}</b> (${esc(ws?.name ?? '')}).`],
         quote: m.body,
+        push: { title: `${nameOf(sender)} in #${ch?.name}`, body: clip(m.body, 180) },
       })
     }
   } else if (type === 'dm') {
@@ -91,6 +102,7 @@ Deno.serve(async (req) => {
         heading: 'New private message',
         lines: [`${esc(nameOf(sender[0]))} sent you a private message in your Inbox.`],
         quote: d.body,
+        push: { title: nameOf(sender[0]), body: clip(d.body, 180) },
       })
     }
   } else if (type === 'task') {
@@ -114,6 +126,7 @@ Deno.serve(async (req) => {
           `Open it and press <b>▶ GO</b> when you start.`,
         ],
         quote: t.description || undefined,
+        push: { title: `${actor[0] ? nameOf(actor[0]) : 'Someone'} assigned you a task`, body: `${t.title} · Due: ${due}` },
       })
     }
   } else {
@@ -126,7 +139,6 @@ Deno.serve(async (req) => {
     ? await admin.from('notification_log').select('user_id, thread_key, sent_at').in('user_id', mails.map((x) => x.to.id))
     : { data: [] }
   const due = mails.filter(({ to, threadKey }) => {
-    if (!to.email || to.email.endsWith('@launchframe.invalid')) return false
     const seen = to.last_seen_at ? new Date(to.last_seen_at).getTime() : 0
     if (now - seen < OFFLINE_AFTER_MS) return false // online right now: they'll see it in the app
     const last = logs?.find((l) => l.user_id === to.id && l.thread_key === threadKey)
@@ -136,28 +148,67 @@ Deno.serve(async (req) => {
     }
     return true
   })
-  if (!due.length) return json({ sent: 0 })
+  if (!due.length) return json({ sent: 0, pushed: 0 })
 
-  const transport = nodemailer.createTransport({ host: 'smtp.gmail.com', port: 465, secure: true, auth: { user, pass } })
-  let sent = 0
+  const hasEmail = (p: Profile) => Boolean(p.email && !p.email.endsWith('@launchframe.invalid'))
+  const transport = user && pass
+    ? nodemailer.createTransport({ host: 'smtp.gmail.com', port: 465, secure: true, auth: { user, pass } })
+    : null
+
+  // phone pings: every device each person turned on
+  const { data: subs } = await admin.from('push_subscriptions').select('id, user_id, endpoint, p256dh, auth').in('user_id', due.map((x) => x.to.id))
+  const keys = subs?.length ? await vapidKeys(admin) : null
+  const subject = user ? `mailto:${user}` : 'https://supabase.com'
+
+  let sent = 0, pushed = 0
   const errors: string[] = []
   for (const mail of due) {
-    try {
-      await transport.sendMail({
-        from: `"LaunchFrame CRM" <${user}>`,
-        to: mail.to.email,
-        subject: mail.subject,
-        text: [mail.heading, '', ...mail.lines.map((l) => l.replace(/<[^>]+>/g, '')), mail.quote ? `\n"${clip(mail.quote)}"` : '', appUrl ? `\nOpen LaunchFrame: ${appUrl}` : ''].join('\n'),
-        html: render(mail, appUrl),
-      })
-      await admin.from('notification_log').upsert({ user_id: mail.to.id, thread_key: mail.threadKey, sent_at: new Date().toISOString() })
-      sent++
-    } catch (e) {
-      errors.push(e instanceof Error ? e.message : String(e))
+    let delivered = false
+    // 1) phone / desktop push
+    for (const sub of keys ? (subs ?? []).filter((x) => x.user_id === mail.to.id) : []) {
+      try {
+        const status = await sendPush(sub, { ...mail.push, tag: mail.threadKey, url: '/' }, keys!, subject)
+        if (status === 404 || status === 410) await admin.from('push_subscriptions').delete().eq('id', sub.id) // device gone
+        else if (status >= 200 && status < 300) { pushed++; delivered = true }
+        else errors.push(`push ${status}`)
+      } catch (e) {
+        errors.push(`push: ${e instanceof Error ? e.message : String(e)}`)
+      }
     }
+    // 2) email
+    if (transport && hasEmail(mail.to)) {
+      try {
+        await transport.sendMail({
+          from: `"LaunchFrame CRM" <${user}>`,
+          to: mail.to.email,
+          subject: mail.subject,
+          text: [mail.heading, '', ...mail.lines.map((l) => l.replace(/<[^>]+>/g, '')), mail.quote ? `\n"${clip(mail.quote)}"` : '', appUrl ? `\nOpen LaunchFrame: ${appUrl}` : ''].join('\n'),
+          html: render(mail, appUrl),
+        })
+        sent++; delivered = true
+      } catch (e) {
+        errors.push(e instanceof Error ? e.message : String(e))
+      }
+    }
+    if (delivered) await admin.from('notification_log').upsert({ user_id: mail.to.id, thread_key: mail.threadKey, sent_at: new Date().toISOString() })
   }
-  return json({ sent, errors: errors.length ? errors : undefined })
+  return json({ sent, pushed, errors: errors.length ? errors : undefined })
 })
+
+/** The app's push keys: read from public.push_config, created on first use. */
+// deno-lint-ignore no-explicit-any
+async function vapidKeys(admin: any): Promise<VapidKeys | null> {
+  const read = async () => {
+    const { data } = await admin.from('push_config').select('public_key, private_jwk').eq('id', 1).maybeSingle()
+    return data ? { publicKey: data.public_key as string, privateJwk: data.private_jwk as JsonWebKey } : null
+  }
+  const existing = await read()
+  if (existing) return existing
+  const fresh = await generateVapidKeys()
+  // if two requests race, the first insert wins and both use the stored keys
+  await admin.from('push_config').upsert({ id: 1, public_key: fresh.publicKey, private_jwk: fresh.privateJwk }, { onConflict: 'id', ignoreDuplicates: true })
+  return await read()
+}
 
 function render(mail: Mail, appUrl: string) {
   const blue = '#1f37f0', cream = '#f1ead9'
