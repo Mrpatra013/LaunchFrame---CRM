@@ -921,7 +921,7 @@ input[type="time"].input { -webkit-appearance: none; appearance: none; min-heigh
 .rsvp-bar .eyebrow { margin-right: auto; }
 
 @media (max-width: 820px) {
-  .sched-views { margin-left: 0; width: 100%; }
+  .sched-views { margin-left: auto; width: auto; }
   .sched-bar { gap: 6px; }
   .month-grid { grid-auto-rows: minmax(72px, 1fr); }
   .month-cell { padding: 2px 1px 4px; }

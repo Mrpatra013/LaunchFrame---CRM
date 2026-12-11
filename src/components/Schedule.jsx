@@ -92,7 +92,6 @@ export default function Schedule({ openMenu }) {
 
   const myStatus = (e) => (e.createdBy === me ? 'yes' : e.guests.find((g) => g.userId === me)?.status || 'pending')
   const newAt = (start, allDay = false) => setEditing({ start, end: allDay ? start + DAY_MS : start + 3600_000, allDay })
-  const upcoming = state.events.filter((e) => e.end > now && myStatus(e) !== 'no').slice(0, 1)[0]
 
   return (
     <>
@@ -102,12 +101,6 @@ export default function Schedule({ openMenu }) {
             <button className="btn ghost sm menu-btn" onClick={openMenu} style={{ marginBottom: 12 }}><IconMenu size={15} />Menu</button>
             <div className="eyebrow" style={{ marginBottom: 10 }}>Schedule · only you and your guests see an event</div>
             <h1 className="ws-title">{title}</h1>
-            {upcoming && (
-              <p className="ws-desc sched-next">
-                Next: <button className="link" onClick={() => setEditing(upcoming)}>{upcoming.title}</button>
-                {' · '}{upcoming.allDay ? fmtD(upcoming.start) : `${sameDay(upcoming.start, now) ? 'today' : fmtD(upcoming.start)} at ${fmtT(upcoming.start)}`}
-              </p>
-            )}
           </div>
           <button className="btn blue" onClick={() => { const d = new Date(Math.max(Date.now(), cursor.getTime())); d.setMinutes(d.getMinutes() < 30 ? 30 : 60, 0, 0); if (!sameDay(d, cursor) && view === 'day') d.setTime(cursor.getTime() + 9 * 3600_000); newAt(d.getTime()) }}>
             <IconPlus size={15} />New event
