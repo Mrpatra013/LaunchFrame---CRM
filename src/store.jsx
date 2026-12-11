@@ -604,6 +604,10 @@ export function StoreProvider({ children }) {
         if (add.length) must(await supabase.from('event_guests').insert(add.map((user_id) => ({ event_id: id, user_id }))))
         if (drop.length) must(await supabase.from('event_guests').delete().eq('event_id', id).in('user_id', drop))
         await loadEvents()
+        if (add.length) {
+          const names = add.map((x) => (users[x]?.name || contacts.find((c) => c.id === x)?.name || 'someone').split(' ')[0])
+          setToast(`Saved · invite sent to ${names.length > 3 ? `${names.slice(0, 3).join(', ')} +${names.length - 3}` : names.join(', ').replace(/, ([^,]*)$/, ' and $1')}`)
+        }
         return id
       }
 

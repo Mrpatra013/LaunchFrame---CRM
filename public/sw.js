@@ -34,7 +34,7 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil((async () => {
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
     const same = open.find((c) => new URL(c.url).origin === self.location.origin)
-    if (same) { await same.focus(); return }
+    if (same) { same.postMessage({ type: 'open', url }); await same.focus(); return }
     await self.clients.openWindow(url)
   })())
 })

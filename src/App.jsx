@@ -45,6 +45,18 @@ function Shell() {
   // left menu: the Schedule calendar, or a workspace
   const [section, setSection] = useState(() => { try { return localStorage.getItem('hq:section') || 'workspace' } catch { return 'workspace' } })
   useEffect(() => { try { localStorage.setItem('hq:section', section) } catch { /* ignore */ } }, [section])
+  // a tapped invite/reminder notification opens Schedule (link ends in #schedule)
+  useEffect(() => {
+    const open = (url) => {
+      if (!String(url || '').endsWith('#schedule')) return
+      setSection('schedule')
+      if (window.location.hash) history.replaceState(null, '', window.location.pathname + window.location.search)
+    }
+    open(window.location.href)
+    const onMsg = (e) => e.data?.type === 'open' && open(e.data.url)
+    navigator.serviceWorker?.addEventListener('message', onMsg)
+    return () => navigator.serviceWorker?.removeEventListener('message', onMsg)
+  }, [])
   const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0)
   const todayCount = state.events.filter((e) => e.start < dayStart.getTime() + 86400000 && e.end > dayStart.getTime()
     && (e.createdBy === state.me?.id || e.guests.some((g) => g.userId === state.me?.id && g.status !== 'no'))).length

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store.jsx'
 import { Avatar, CAN_AUTOFOCUS, Linkify, Modal, useConfirm } from './ui.jsx'
-import { IconChevronLeft, IconChevronRight, IconClock, IconMenu, IconPin, IconPlus, IconUsers, IconX } from './Icons.jsx'
+import { IconCheck, IconChevronLeft, IconChevronRight, IconClock, IconMenu, IconPin, IconPlus, IconUsers } from './Icons.jsx'
 
 /* Schedule: a Google-Calendar-style calendar for meetings and plans.
  * An event is seen only by the person who made it and the guests they invited
@@ -347,27 +347,34 @@ function EventEditor({ event, isNew, onClose }) {
         </div>
 
         <div className="field">
-          <label>Guests</label>
-          {guestIds.length > 0 && (
-            <div className="guest-list">
-              {guestIds.map((id) => {
-                const u = state.users[id] || people.find((p) => p.id === id)
-                const st = statusOf(id)
+          <div className="guest-head">
+            <label>Guests{guestIds.length > 0 && <span className="muted"> · {guestIds.length} selected</span>}</label>
+            {people.length > 1 && (
+              <button type="button" className="link" onClick={() => setGuestIds(guestIds.length === people.length ? [] : people.map((p) => p.id))}>
+                {guestIds.length === people.length ? 'Clear' : 'Select all'}
+              </button>
+            )}
+          </div>
+          {people.length ? (
+            <div className="guest-pick" role="group" aria-label="Guests">
+              {people.map((p) => {
+                const on = guestIds.includes(p.id)
+                const st = statusOf(p.id)
                 return (
-                  <span key={id} className="guest-chip">
-                    <Avatar user={u} size="sm" status={false} />
-                    <span>{u?.name || 'Someone'}</span>
-                    {st && <em className={`rsvp ${st}`}>{RSVP[st]}</em>}
-                    <button type="button" aria-label={`Remove ${u?.name || 'guest'}`} onClick={() => setGuestIds((g) => g.filter((x) => x !== id))}><IconX size={13} /></button>
-                  </span>
+                  <button key={p.id} type="button" role="checkbox" aria-checked={on} className={`guest-opt ${on ? 'on' : ''}`}
+                    onClick={() => setGuestIds((g) => (on ? g.filter((x) => x !== p.id) : [...g, p.id]))}>
+                    <Avatar user={state.users[p.id] || p} size="sm" status={false} />
+                    <span className="nm">{p.name}</span>
+                    {on && st && <em className={`rsvp ${st}`}>{RSVP[st]}</em>}
+                    <span className="tick" aria-hidden="true">{on && <IconCheck size={13} />}</span>
+                  </button>
                 )
               })}
             </div>
+          ) : <p className="muted" style={{ margin: 0, fontSize: 13 }}>No one to invite yet: add people to a workspace first.</p>}
+          {guestIds.some((id) => !statusOf(id)) && (
+            <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>New guests get a phone notification when you save.</p>
           )}
-          <select className="select" value="" onChange={(e) => e.target.value && setGuestIds((g) => [...g, e.target.value])}>
-            <option value="">{people.filter((p) => !guestIds.includes(p.id)).length ? 'Add a guest…' : 'Everyone is invited'}</option>
-            {people.filter((p) => !guestIds.includes(p.id)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
         </div>
 
         <div className="field">

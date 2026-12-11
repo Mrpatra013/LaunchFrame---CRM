@@ -173,6 +173,9 @@ async function pushSender(admin: Admin): Promise<Sender | null> {
   return { keys, subject: contact ? `mailto:${contact}` : Deno.env.get('SUPABASE_URL')! }
 }
 
+/** Where tapping the notification takes you: Schedule for invites and reminders. */
+const openUrl = (threadKey: string) => (threadKey.startsWith('event:') ? '/#schedule' : '/')
+
 /** Send one ping to each of a person's devices, with their other unread conversations attached. */
 // `lastSeen`: only conversations with new messages since then are attached (the ones that may
 // have been missed), so notifications someone already dismissed don't keep coming back.
@@ -186,7 +189,7 @@ async function deliver(admin: Admin, sender: Sender, subs: Sub[], userId: string
     title: ping.title,
     body: mine && mine.count > 1 ? `${mine.count} new messages · ${ping.body}` : ping.body,
     tag: ping.threadKey,
-    url: '/',
+    url: openUrl(ping.threadKey),
     also,
   }
   let pushed = 0
@@ -346,7 +349,7 @@ async function sendOnly(admin: Admin, sender: Sender, subs: Sub[], ping: { threa
   let pushed = 0
   for (const sub of subs) {
     try {
-      const status = await sendPush(sub, { title: ping.title, body: ping.body, tag: ping.threadKey, url: '/' }, sender.keys, sender.subject)
+      const status = await sendPush(sub, { title: ping.title, body: ping.body, tag: ping.threadKey, url: openUrl(ping.threadKey) }, sender.keys, sender.subject)
       if (status === 404 || status === 410) await admin.from('push_subscriptions').delete().eq('id', sub.id)
       else if (status >= 200 && status < 300) pushed++
     } catch { /* one bad device shouldn't stop the rest */ }
