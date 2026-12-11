@@ -70,23 +70,33 @@ export default function Meetings({ openMenu, callId, onJoin }) {
   const live = state.meetings.filter((m) => m.status === 'live')
   const past = state.meetings.filter((m) => m.status === 'ended').slice(0, 60)
   const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0)
-  const minutesThisMonth = Math.round(state.meetings
-    .filter((m) => m.startedAt >= monthStart.getTime())
+  const thisMonth = state.meetings.filter((m) => m.startedAt >= monthStart.getTime())
+  const callsThisMonth = thisMonth.length
+  const minutesThisMonth = Math.round(thisMonth
     .reduce((n, m) => n + m.members.reduce((k, x) => k + secondsIn(m, x), 0), 0) / 60)
 
   return (
     <>
-      <header className="ws-head sched-head">
+      <header className="ws-head sched-head meet-head">
         <div className="ws-head-top">
           <div>
             <button className="btn ghost sm menu-btn" onClick={openMenu} style={{ marginBottom: 12 }}><IconMenu size={15} />Menu</button>
-            <div className="eyebrow sched-eyebrow" style={{ marginBottom: 10 }}>Meetings · voice & video calls</div>
+            <div className="eyebrow sched-eyebrow" style={{ marginBottom: 10 }}>Plan · Meetings</div>
             <h1 className="ws-title">Meetings</h1>
           </div>
           {me.isOwner && (
-            <button className="btn blue" onClick={() => setStarting(true)}><IconPlus size={15} />Start meeting</button>
+            <button className="btn blue meet-start" onClick={() => setStarting(true)}><IconPlus size={15} />Start meeting</button>
           )}
         </div>
+        <dl className="meet-stats">
+          <div className={live.length ? 'on' : ''}><dt>Live now</dt><dd>{live.length ? <span className="live-dot">{live.length}</span> : '0'}</dd></div>
+          <div><dt>Calls this month</dt><dd>{callsThisMonth}</dd></div>
+          {me.isOwner && (
+            <div title="LiveKit counts every minute each person spends in a call">
+              <dt>Minutes used</dt><dd>{minutesThisMonth.toLocaleString()}<small> of {FREE_MINUTES.toLocaleString()} free</small></dd>
+            </div>
+          )}
+        </dl>
       </header>
 
       <div className="view meet-view">
@@ -109,10 +119,7 @@ export default function Meetings({ openMenu, callId, onJoin }) {
 
         {past.length > 0 && (
           <section>
-            <div className="meet-sec-row">
-              <div className="eyebrow meet-sec">Recent</div>
-              {me.isOwner && <span className="mono muted meet-usage" title="LiveKit counts every minute each person spends in a call">{minutesThisMonth.toLocaleString()} of {FREE_MINUTES.toLocaleString()} free call minutes this month</span>}
-            </div>
+            <div className="eyebrow meet-sec">Recent</div>
             <div className="meet-past">
               {past.map((m) => <PastRow key={m.id} m={m} />)}
             </div>
