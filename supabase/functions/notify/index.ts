@@ -11,6 +11,9 @@
 //   message → everyone who can read that channel, except the sender ("… mentioned you" if @named)
 //   dm      → the recipient (private chats are per workspace: 0019_dm_per_workspace.sql)
 //   task    → the new assignee (unless they assigned it to themselves)
+//   invite  → a guest just added to a Schedule event (id = event, actor = the guest)
+//   reminders (from pg_cron) → everyone going to a timed event, 10 minutes before it starts
+// Invites and reminders always ping; the others only ping people who are away (below).
 // …only if they turned notifications on for at least one device. People who are offline (app
 // closed or in the background, or silent for 90 s) get it now. People who look online wait in
 // push_pending: if they check in again they saw it in the app; if they go quiet (phone lost
@@ -44,7 +47,7 @@ const json = (body: unknown, status = 200) =>
 const clip = (s: string, n = 180) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 
 type Profile = { id: string; full_name: string; email: string; last_seen_at: string | null; away?: boolean }
-type Ping = { to: Profile; threadKey: string; title: string; body: string }
+type Ping = { to: Profile; threadKey: string; title: string; body: string; always?: boolean }
 type Thread = { tag: string; title: string; body: string; count: number; at: number }
 type Sub = { id: string; user_id: string; endpoint: string; p256dh: string; auth: string }
 // deno-lint-ignore no-explicit-any
@@ -67,6 +70,7 @@ Deno.serve(async (req) => {
     return keys ? json({ publicKey: keys.publicKey }) : json({ error: 'Push is not available' }, 500)
   }
   if (type === 'sweep') return json(await sweep(admin))
+  if (type === 'reminders') return json(await reminders(admin))
   if (!type || typeof id !== 'string') return json({ error: 'Bad request' }, 400)
 
   const profiles = async (ids: string[]) => {
@@ -112,6 +116,17 @@ Deno.serve(async (req) => {
       const due = t.due_date ? new Date(t.due_date + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : 'No due date'
       pings.push({ to: assignee[0], threadKey: `task:${t.id}`, title: `${actor[0] ? nameOf(actor[0]) : 'Someone'} assigned you a task`, body: `${t.title} · Due: ${due}` })
     }
+  } else if (type === 'invite') {
+    const guestId = typeof body.actor === 'string' ? body.actor : ''
+    const [{ data: ev }, { data: g }] = await Promise.all([
+      admin.from('events').select('id, created_by, title, starts_at, ends_at, all_day, location, tz').eq('id', id).maybeSingle(),
+      admin.from('event_guests').select('invited_at').eq('event_id', id).eq('user_id', guestId).maybeSingle(),
+    ])
+    if (!ev || !g || !recent(g.invited_at) || guestId === ev.created_by) return json({ skipped: 'not found' })
+    const [organizer, guest] = await Promise.all([profiles([ev.created_by]), profiles([guestId])])
+    if (guest[0]) {
+      pings.push({ to: guest[0], threadKey: `event:${ev.id}`, always: true, title: `${nameOf(organizer[0])} invited you: ${clip(ev.title, 80)}`, body: eventWhen(ev) + (ev.location ? ` · ${clip(ev.location, 60)}` : '') })
+    }
   } else {
     return json({ error: 'Unknown type' }, 400)
   }
@@ -123,8 +138,8 @@ Deno.serve(async (req) => {
   // offline → send now; looks online → wait for the sweep (they may have just lost internet)
   const now = Date.now()
   const withDevice = pings.filter((x) => subs.some((s: Sub) => s.user_id === x.to.id))
-  const due = withDevice.filter(({ to }) => isOffline(to, now))
-  const later = withDevice.filter(({ to }) => !isOffline(to, now))
+  const due = withDevice.filter((x) => x.always || isOffline(x.to, now))
+  const later = withDevice.filter((x) => !x.always && !isOffline(x.to, now))
   if (later.length) {
     await admin.from('push_pending').insert(later.map((x) => ({ user_id: x.to.id, ping: { threadKey: x.threadKey, title: x.title, body: x.body } })))
   }
@@ -284,6 +299,59 @@ async function sweep(admin: Admin) {
     for (const ping of [...(chat ? [chat] : []), ...tasks]) pushed += (await deliver(admin, sender, devices, uid, seenAt.get(uid) ?? null, ping, unread)).pushed
   }
   return { swept: drop.length, pushed }
+}
+
+type Ev = { id: string; created_by: string; title: string; starts_at: string; ends_at: string; all_day: boolean; location: string; tz: string }
+/** "Fri 12 Dec · 15:00–16:00" in the event's own time zone. */
+function eventWhen(ev: Ev) {
+  const tz = ev.tz || 'Asia/Kolkata'
+  const day = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: tz })
+  const time = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: tz })
+  if (ev.all_day) return `${day(ev.starts_at)} · all day`
+  return `${day(ev.starts_at)} · ${time(ev.starts_at)}–${time(ev.ends_at)}`
+}
+
+/** Every minute while one is due: "In 10 min: Client call" to everyone going. */
+async function reminders(admin: Admin) {
+  const now = new Date()
+  const { data: due } = await admin.from('events')
+    .select('id, created_by, title, starts_at, ends_at, all_day, location, tz')
+    .eq('all_day', false).is('reminder_sent_at', null)
+    .gt('starts_at', now.toISOString()).lte('starts_at', new Date(now.getTime() + 10 * 60_000).toISOString())
+    .limit(100)
+  if (!due?.length) return { reminded: 0 }
+  const sender = await pushSender(admin)
+  if (!sender) return { error: 'Push is not available' }
+  let pushed = 0
+  for (const ev of due as Ev[]) {
+    // claim it first, so two runs never remind twice
+    const { data: claimed } = await admin.from('events').update({ reminder_sent_at: now.toISOString() })
+      .eq('id', ev.id).is('reminder_sent_at', null).select('id')
+    if (!claimed?.length) continue
+    const { data: guests } = await admin.from('event_guests').select('user_id, status').eq('event_id', ev.id)
+    const people = [ev.created_by, ...(guests ?? []).filter((g: { status: string }) => g.status !== 'no').map((g: { user_id: string }) => g.user_id)]
+    const { data: subs } = await admin.from('push_subscriptions').select('id, user_id, endpoint, p256dh, auth').in('user_id', people)
+    const mins = Math.max(1, Math.round((new Date(ev.starts_at).getTime() - now.getTime()) / 60_000))
+    const ping = { threadKey: `event:${ev.id}`, title: `In ${mins} min: ${clip(ev.title, 80)}`, body: eventWhen(ev) + (ev.location ? ` · ${clip(ev.location, 60)}` : '') }
+    for (const uid of new Set(people)) {
+      const devices = (subs ?? []).filter((s: Sub) => s.user_id === uid)
+      if (devices.length) pushed += (await sendOnly(admin, sender, devices, ping)).pushed
+    }
+  }
+  return { reminded: due.length, pushed }
+}
+
+/** A ping with nothing else attached (reminders). */
+async function sendOnly(admin: Admin, sender: Sender, subs: Sub[], ping: { threadKey: string; title: string; body: string }) {
+  let pushed = 0
+  for (const sub of subs) {
+    try {
+      const status = await sendPush(sub, { title: ping.title, body: ping.body, tag: ping.threadKey, url: '/' }, sender.keys, sender.subject)
+      if (status === 404 || status === 410) await admin.from('push_subscriptions').delete().eq('id', sub.id)
+      else if (status >= 200 && status < 300) pushed++
+    } catch { /* one bad device shouldn't stop the rest */ }
+  }
+  return { pushed }
 }
 
 /** The app's push keys: read from public.push_config, created on first use. */

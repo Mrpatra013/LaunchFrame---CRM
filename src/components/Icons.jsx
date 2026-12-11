@@ -173,3 +173,37 @@ export function IconBell({ size = 16, className }) {
     </svg>
   )
 }
+
+export function IconCalendar({ size = 16, className }) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="3" y="4.5" width="18" height="16.5" rx="2.5" />
+      <path d="M3 9.5h18M8 2.5v4M16 2.5v4" />
+    </svg>
+  )
+}
+
+export function IconChevronLeft({ size = 16, className }) {
+  return <svg {...base(size, className)}><path d="m15 18-6-6 6-6" /></svg>
+}
+
+export function IconChevronRight({ size = 16, className }) {
+  return <svg {...base(size, className)}><path d="m9 18 6-6-6-6" /></svg>
+}
+
+export function IconClock({ size = 16, className }) {
+  return <svg {...base(size, className)}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+}
+
+export function IconPin({ size = 16, className }) {
+  return <svg {...base(size, className)}><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21Z" /><circle cx="12" cy="9.5" r="2.5" /></svg>
+}
+
+export function IconUsers({ size = 16, className }) {
+  return (
+    <svg {...base(size, className)}>
+      <circle cx="9" cy="8" r="3.5" />
+      <path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.2a6.5 6.5 0 0 1 3.5 5.8" />
+    </svg>
+  )
+}

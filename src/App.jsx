@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { can, unreadDmsIn, unseenTotal, useStore, useWorkspace } from './store.jsx'
 import Login from './components/Login.jsx'
 import { Avatar, CAN_AUTOFOCUS, Modal } from './components/ui.jsx'
-import { IconArrowRight, IconBell, IconLogOut, IconMenu, IconPlus, IconX } from './components/Icons.jsx'
+import { IconArrowRight, IconBell, IconCalendar, IconLogOut, IconMenu, IconPlus, IconX } from './components/Icons.jsx'
+import Schedule from './components/Schedule.jsx'
 import PushSettings from './components/PushSettings.jsx'
 import Overview from './components/Overview.jsx'
 import Members from './components/Members.jsx'
@@ -41,6 +42,12 @@ function Shell() {
   const [creating, setCreating] = useState(false)
   const [railOpen, setRailOpen] = useState(false)
   const [pushOpen, setPushOpen] = useState(false)
+  // left menu: the Schedule calendar, or a workspace
+  const [section, setSection] = useState(() => { try { return localStorage.getItem('hq:section') || 'workspace' } catch { return 'workspace' } })
+  useEffect(() => { try { localStorage.setItem('hq:section', section) } catch { /* ignore */ } }, [section])
+  const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0)
+  const todayCount = state.events.filter((e) => e.start < dayStart.getTime() + 86400000 && e.end > dayStart.getTime()
+    && (e.createdBy === state.me?.id || e.guests.some((g) => g.userId === state.me?.id && g.status !== 'no'))).length
 
   useEffect(() => setRailOpen(false), [state.activeWorkspaceId])
   // Escape closes the sidebar on small screens
@@ -67,13 +74,22 @@ function Shell() {
           <button className="rail-close" onClick={() => setRailOpen(false)} aria-label="Close sidebar" title="Close"><IconX size={18} /></button>
         </div>
 
+        <div className="eyebrow">Plan</div>
+        <div className="ws-list rail-sched">
+          <button className={`ws-item ${section === 'schedule' ? 'active' : ''}`} onClick={() => { setSection('schedule'); setRailOpen(false) }}>
+            <span className="ws-mark"><IconCalendar size={15} /></span>
+            <span className="name">Schedule</span>
+            {todayCount > 0 && <span className="count" title="Events today">{todayCount} today</span>}
+          </button>
+        </div>
+
         <div className="eyebrow">Workspaces</div>
         <div className="ws-list">
           {state.workspaces.map((w) => (
             <button
               key={w.id}
-              className={`ws-item ${w.id === state.activeWorkspaceId ? 'active' : ''}`}
-              onClick={() => { dispatch({ type: 'selectWorkspace', id: w.id }); setTab('overview'); setRailOpen(false) }}
+              className={`ws-item ${section === 'workspace' && w.id === state.activeWorkspaceId ? 'active' : ''}`}
+              onClick={() => { dispatch({ type: 'selectWorkspace', id: w.id }); setSection('workspace'); setTab('overview'); setRailOpen(false) }}
             >
               <span className="ws-mark">{w.name[0]?.toUpperCase()}</span>
               <span className="name">{w.name}</span>
@@ -95,7 +111,9 @@ function Shell() {
       </aside>
 
       <main className="main">
-        {ws ? (
+        {section === 'schedule' ? (
+          <Schedule openMenu={() => setRailOpen(true)} />
+        ) : ws ? (
           <>
             <header className="ws-head">
               <div className="ws-head-top">
@@ -161,7 +179,7 @@ function Shell() {
       </main>
 
       {pushOpen && <PushSettings onClose={() => setPushOpen(false)} />}
-      {creating && state.me?.isOwner && <CreateWorkspace onClose={() => setCreating(false)} onDone={() => { setCreating(false); setTab('members') }} />}
+      {creating && state.me?.isOwner && <CreateWorkspace onClose={() => setCreating(false)} onDone={() => { setCreating(false); setSection('workspace'); setTab('members') }} />}
     </div>
   )
 }

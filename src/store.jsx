@@ -171,6 +171,7 @@ export function StoreProvider({ children }) {
   const [team, setTeam] = useState([]) // owner only: every teammate across your workspaces
   const [dms, setDms] = useState([]) // Inbox: private messages you sent or received, oldest first
   const [contacts, setContacts] = useState([]) // Inbox: everyone you can message (share a workspace) + past chats
+  const [events, setEvents] = useState([]) // Schedule: events you made or were invited to
   const [loaded, setLoaded] = useState(false)
   const [toast, setToast] = useState(null)
   const uid = session?.user?.id
@@ -265,6 +266,32 @@ export function StoreProvider({ children }) {
       supabase.removeChannel(ch)
     }
   }, [uid])
+
+  // Schedule: your events and invites (row-level security returns only those)
+  const loadEvents = useCallback(async () => {
+    if (!uid) return
+    const rows = must(await supabase.from('events')
+      .select('id, created_by, title, description, location, starts_at, ends_at, all_day, color, event_guests(user_id, status)')
+      .order('starts_at').limit(2000))
+    setEvents(rows.map((r) => ({
+      id: r.id, createdBy: r.created_by, title: r.title, description: r.description, location: r.location,
+      start: new Date(r.starts_at).getTime(), end: new Date(r.ends_at).getTime(), allDay: r.all_day, color: r.color,
+      guests: (r.event_guests || []).map((g) => ({ userId: g.user_id, status: g.status })),
+    })))
+  }, [uid])
+  useEffect(() => {
+    if (!uid) { setEvents([]); return }
+    loadEvents().catch(() => {}) // optional until migration 0020 is applied
+    let timer
+    const reload = () => { clearTimeout(timer); timer = setTimeout(() => loadEvents().catch(() => {}), 150) }
+    const ch = supabase.channel(`schedule:${uid}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'events' }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'event_guests' }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'event_guests', filter: `user_id=eq.${uid}` }, reload)
+      .subscribe(catchUp(reload))
+    const off = onReturn(reload)
+    return () => { clearTimeout(timer); off(); supabase.removeChannel(ch) }
+  }, [uid, loadEvents])
 
   // Inbox live updates
   useEffect(() => {
@@ -558,6 +585,40 @@ export function StoreProvider({ children }) {
         return true
       }
 
+      case 'saveEvent': {
+        const e = a.event
+        const row = {
+          title: e.title.trim(), description: e.description || '', location: e.location || '',
+          starts_at: new Date(e.start).toISOString(), ends_at: new Date(e.end).toISOString(),
+          all_day: !!e.allDay, color: e.color || 'blue',
+          tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata',
+        }
+        let id = e.id
+        if (id) must(await supabase.from('events').update(row).eq('id', id))
+        else id = must(await supabase.from('events').insert({ ...row, created_by: uid }).select('id').single()).id
+        // guest list: add the new ones, remove the dropped ones
+        const before = new Set(e.id ? (events.find((x) => x.id === e.id)?.guests || []).map((g) => g.userId) : [])
+        const after = new Set(e.guestIds || [])
+        const add = [...after].filter((x) => !before.has(x))
+        const drop = [...before].filter((x) => !after.has(x))
+        if (add.length) must(await supabase.from('event_guests').insert(add.map((user_id) => ({ event_id: id, user_id }))))
+        if (drop.length) must(await supabase.from('event_guests').delete().eq('event_id', id).in('user_id', drop))
+        await loadEvents()
+        return id
+      }
+
+      case 'deleteEvent':
+        must(await supabase.from('events').delete().eq('id', a.id))
+        setEvents((list) => list.filter((x) => x.id !== a.id))
+        return true
+
+      case 'rsvp': {
+        setEvents((list) => list.map((x) => (x.id === a.id ? { ...x, guests: x.guests.map((g) => (g.userId === uid ? { ...g, status: a.status } : g)) } : x)))
+        const { error } = await supabase.rpc('set_rsvp', { p_event: a.id, p_status: a.status })
+        if (error) { await loadEvents(); throw error }
+        return true
+      }
+
       case 'markDmRead': {
         const { data: n, error } = await supabase.rpc('mark_dm_read', { p_other: a.from, p_ws: a.wsId })
         if (error) return null // best-effort
@@ -586,7 +647,7 @@ export function StoreProvider({ children }) {
     }
   }
 
-  const state = { session, me, users, workspaces, activeWorkspaceId, team, loaded, dms, contacts }
+  const state = { session, me, users, workspaces, activeWorkspaceId, team, loaded, dms, contacts, events }
   return (
     <Ctx.Provider value={{ state, dispatch, active, say: setToast, online }}>
       {children}
