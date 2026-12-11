@@ -13,6 +13,8 @@
 //   task    → the new assignee (unless they assigned it to themselves)
 //   invite  → a guest just added to a Schedule event (id = event, actor = the guest)
 //   reminders (from pg_cron) → everyone going to a timed event, 10 minutes before it starts
+//   ring    → someone added to a meeting (id = meeting, actor = them): a call ping every 5 s
+//             until they answer or decline, then "Missed call" after 45 s (0021_meetings.sql)
 // Invites and reminders always ping; the others only ping people who are away (below).
 // …only if they turned notifications on for at least one device. People who are offline (app
 // closed or in the background, or silent for 90 s) get it now. People who look online wait in
@@ -52,6 +54,7 @@ type Thread = { tag: string; title: string; body: string; count: number; at: num
 type Sub = { id: string; user_id: string; endpoint: string; p256dh: string; auth: string }
 // deno-lint-ignore no-explicit-any
 type Admin = any
+declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void }
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors }) // browser preflight
@@ -71,6 +74,12 @@ Deno.serve(async (req) => {
   }
   if (type === 'sweep') return json(await sweep(admin))
   if (type === 'reminders') return json(await reminders(admin))
+  if (type === 'ring') {
+    // keeps going after this reply (the database doesn't wait 45 s for an answer)
+    const job = ring(admin, id, body.actor).catch((e) => ({ error: String(e) }))
+    if (typeof EdgeRuntime !== 'undefined') { EdgeRuntime.waitUntil(job); return json({ ringing: true }) }
+    return json(await job)
+  }
   if (!type || typeof id !== 'string') return json({ error: 'Bad request' }, 400)
 
   const profiles = async (ids: string[]) => {
@@ -173,8 +182,9 @@ async function pushSender(admin: Admin): Promise<Sender | null> {
   return { keys, subject: contact ? `mailto:${contact}` : Deno.env.get('SUPABASE_URL')! }
 }
 
-/** Where tapping the notification takes you: Schedule for invites and reminders. */
-const openUrl = (threadKey: string) => (threadKey.startsWith('event:') ? '/#schedule' : '/')
+/** Where tapping the notification takes you: Schedule for invites and reminders, the call for meetings. */
+const openUrl = (threadKey: string) =>
+  threadKey.startsWith('event:') ? '/#schedule' : threadKey.startsWith('call:') ? `/#meeting=${threadKey.slice(5)}` : '/'
 
 /** Send one ping to each of a person's devices, with their other unread conversations attached. */
 // `lastSeen`: only conversations with new messages since then are attached (the ones that may
@@ -344,17 +354,64 @@ async function reminders(admin: Admin) {
   return { reminded: due.length, pushed }
 }
 
-/** A ping with nothing else attached (reminders). */
-async function sendOnly(admin: Admin, sender: Sender, subs: Sub[], ping: { threadKey: string; title: string; body: string }) {
+/** A ping with nothing else attached (reminders, calls). `extra` goes into the payload (call: true). */
+async function sendOnly(admin: Admin, sender: Sender, subs: Sub[], ping: { threadKey: string; title: string; body: string }, extra: Record<string, unknown> = {}) {
   let pushed = 0
   for (const sub of subs) {
     try {
-      const status = await sendPush(sub, { title: ping.title, body: ping.body, tag: ping.threadKey, url: openUrl(ping.threadKey) }, sender.keys, sender.subject)
+      const status = await sendPush(sub, { title: ping.title, body: ping.body, tag: ping.threadKey, url: openUrl(ping.threadKey), ...extra }, sender.keys, sender.subject)
       if (status === 404 || status === 410) await admin.from('push_subscriptions').delete().eq('id', sub.id)
       else if (status >= 200 && status < 300) pushed++
     } catch { /* one bad device shouldn't stop the rest */ }
   }
   return { pushed }
+}
+
+const RING_EVERY_MS = 5_000
+const RING_FOR_MS = 45_000
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** Ring someone added to a meeting, like a phone call: a ping every 5 s until they answer,
+ *  decline, the meeting ends or they're rung again (a newer ring takes over); after 45 s → missed. */
+async function ring(admin: Admin, meetingId: unknown, userId: unknown) {
+  if (typeof meetingId !== 'string' || typeof userId !== 'string') return { skipped: 'bad request' }
+  const load = async () => {
+    const [{ data: m }, { data: mm }] = await Promise.all([
+      admin.from('meetings').select('id, title, kind, status').eq('id', meetingId).maybeSingle(),
+      admin.from('meeting_members').select('status, invited_by, invited_at').eq('meeting_id', meetingId).eq('user_id', userId).maybeSingle(),
+    ])
+    return { m, mm }
+  }
+  const first = await load()
+  const { m, mm } = first
+  if (!m || !mm || m.status !== 'live' || mm.status !== 'ringing' || Date.now() - new Date(mm.invited_at).getTime() > 60_000) return { skipped: 'not ringing' }
+  const invitedAt: string = mm.invited_at
+
+  const [{ data: caller }, { data: subs }, sender] = await Promise.all([
+    admin.from('profiles').select('full_name, email').eq('id', mm.invited_by).maybeSingle(),
+    admin.from('push_subscriptions').select('id, user_id, endpoint, p256dh, auth').eq('user_id', userId),
+    pushSender(admin),
+  ])
+  const who = caller?.full_name || caller?.email?.split('@')[0] || 'Someone'
+  const what = `${m.kind === 'video' ? 'Video' : 'Voice'} call · ${clip(m.title, 80)}`
+  const devices = (subs ?? []) as Sub[]
+  const ping = { threadKey: `call:${meetingId}`, title: `${who} is calling you`, body: `${what} · Tap to answer` }
+
+  const started = Date.now()
+  let pushed = 0
+  while (Date.now() - started < RING_FOR_MS) {
+    if (sender && devices.length) pushed += (await sendOnly(admin, sender, devices, ping, { call: true })).pushed
+    await sleep(RING_EVERY_MS)
+    const now = await load()
+    if (!now.m || now.m.status !== 'live' || !now.mm || now.mm.status !== 'ringing' || now.mm.invited_at !== invitedAt) {
+      return { pushed, stopped: now.mm?.status ?? 'gone' }
+    }
+  }
+  const { data: missed } = await admin.rpc('mark_call_missed', { p_meeting: meetingId, p_user: userId, p_invited_at: invitedAt })
+  if (missed && sender && devices.length) {
+    pushed += (await sendOnly(admin, sender, devices, { threadKey: `call:${meetingId}`, title: `Missed call from ${who}`, body: what })).pushed
+  }
+  return { pushed, missed: !!missed }
 }
 
 /** The app's push keys: read from public.push_config, created on first use. */

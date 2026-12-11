@@ -172,6 +172,7 @@ export function StoreProvider({ children }) {
   const [dms, setDms] = useState([]) // Inbox: private messages you sent or received, oldest first
   const [contacts, setContacts] = useState([]) // Inbox: everyone you can message (share a workspace) + past chats
   const [events, setEvents] = useState([]) // Schedule: events you made or were invited to
+  const [meetings, setMeetings] = useState([]) // Meetings: calls you started or were added to, newest first
   const [loaded, setLoaded] = useState(false)
   const [toast, setToast] = useState(null)
   const uid = session?.user?.id
@@ -292,6 +293,33 @@ export function StoreProvider({ children }) {
     const off = onReturn(reload)
     return () => { clearTimeout(timer); off(); supabase.removeChannel(ch) }
   }, [uid, loadEvents])
+
+  // Meetings: calls you're part of (row-level security returns only those)
+  const loadMeetings = useCallback(async () => {
+    if (!uid) return
+    const rows = must(await supabase.from('meetings')
+      .select('id, created_by, title, kind, status, started_at, ended_at, ended_by, meeting_members(user_id, status, invited_by, invited_at, joined_at, seconds)')
+      .order('started_at', { ascending: false }).limit(200))
+    const ms = (t) => (t ? new Date(t).getTime() : null)
+    setMeetings(rows.map((r) => ({
+      id: r.id, createdBy: r.created_by, title: r.title, kind: r.kind, status: r.status,
+      startedAt: ms(r.started_at), endedAt: ms(r.ended_at), endedBy: r.ended_by,
+      members: (r.meeting_members || []).map((m) => ({ userId: m.user_id, status: m.status, invitedBy: m.invited_by, invitedAt: ms(m.invited_at), joinedAt: ms(m.joined_at), seconds: m.seconds || 0 })),
+    })))
+  }, [uid])
+  useEffect(() => {
+    if (!uid) { setMeetings([]); return }
+    loadMeetings().catch(() => {}) // optional until migration 0021 is applied
+    let timer
+    const reload = () => { clearTimeout(timer); timer = setTimeout(() => loadMeetings().catch(() => {}), 120) }
+    const ch = supabase.channel(`meetings:${uid}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'meetings' }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'meeting_members' }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'meeting_members', filter: `user_id=eq.${uid}` }, reload)
+      .subscribe(catchUp(reload))
+    const off = onReturn(reload)
+    return () => { clearTimeout(timer); off(); supabase.removeChannel(ch) }
+  }, [uid, loadMeetings])
 
   // Inbox live updates
   useEffect(() => {
@@ -623,6 +651,32 @@ export function StoreProvider({ children }) {
         return true
       }
 
+      case 'startMeeting': {
+        const id = must(await supabase.rpc('start_meeting', { p_title: a.title, p_kind: a.kind, p_members: a.memberIds }))
+        await loadMeetings()
+        return id
+      }
+
+      case 'addMeetingMembers': {
+        const n = must(await supabase.rpc('add_meeting_members', { p_meeting: a.id, p_members: a.memberIds }))
+        await loadMeetings()
+        return n
+      }
+
+      case 'meetingStatus': // joined | declined | left (your own)
+        setMeetings((list) => list.map((m) => (m.id === a.id ? { ...m, members: m.members.map((x) => (x.userId === uid ? { ...x, status: a.status } : x)) } : m)))
+        try {
+          must(await supabase.rpc('set_meeting_status', { p_meeting: a.id, p_status: a.status }))
+        } finally {
+          await loadMeetings()
+        }
+        return true
+
+      case 'endMeeting':
+        must(await supabase.rpc('end_meeting', { p_meeting: a.id }))
+        await loadMeetings()
+        return true
+
       case 'markDmRead': {
         const { data: n, error } = await supabase.rpc('mark_dm_read', { p_other: a.from, p_ws: a.wsId })
         if (error) return null // best-effort
@@ -651,7 +705,7 @@ export function StoreProvider({ children }) {
     }
   }
 
-  const state = { session, me, users, workspaces, activeWorkspaceId, team, loaded, dms, contacts, events }
+  const state = { session, me, users, workspaces, activeWorkspaceId, team, loaded, dms, contacts, events, meetings }
   return (
     <Ctx.Provider value={{ state, dispatch, active, say: setToast, online }}>
       {children}

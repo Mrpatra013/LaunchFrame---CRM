@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react'
 import { can, unreadDmsIn, unseenTotal, useStore, useWorkspace } from './store.jsx'
 import Login from './components/Login.jsx'
 import { Avatar, CAN_AUTOFOCUS, Modal } from './components/ui.jsx'
-import { IconArrowRight, IconBell, IconCalendar, IconLogOut, IconMenu, IconPlus, IconX } from './components/Icons.jsx'
+import { IconArrowRight, IconBell, IconCalendar, IconLogOut, IconMenu, IconPlus, IconVideo, IconX } from './components/Icons.jsx'
 import Schedule from './components/Schedule.jsx'
+import Meetings, { CallLayer } from './components/Meetings.jsx'
 import PushSettings from './components/PushSettings.jsx'
 import Overview from './components/Overview.jsx'
 import Members from './components/Members.jsx'
@@ -42,14 +43,24 @@ function Shell() {
   const [creating, setCreating] = useState(false)
   const [railOpen, setRailOpen] = useState(false)
   const [pushOpen, setPushOpen] = useState(false)
-  // left menu: the Schedule calendar, or a workspace
+  // left menu: the Schedule calendar, Meetings, or a workspace
   const [section, setSection] = useState(() => { try { return localStorage.getItem('hq:section') || 'workspace' } catch { return 'workspace' } })
   useEffect(() => { try { localStorage.setItem('hq:section', section) } catch { /* ignore */ } }, [section])
-  // a tapped invite/reminder notification opens Schedule (link ends in #schedule)
+  // the call you're in (Meetings), and whether it's minimised to a small bar
+  const [callId, setCallId] = useState(null)
+  const [callMin, setCallMin] = useState(false)
+  const joinMeeting = async (id, alreadyIn = false) => {
+    if (callId === id) { setCallMin(false); return }
+    if (callId) await dispatch({ type: 'meetingStatus', id: callId, status: 'left' })
+    if (alreadyIn || await dispatch({ type: 'meetingStatus', id, status: 'joined' })) { setCallId(id); setCallMin(false) }
+  }
+  // a tapped notification: invites/reminders open Schedule (#schedule), calls open Meetings (#meeting=…)
   useEffect(() => {
     const open = (url) => {
-      if (!String(url || '').endsWith('#schedule')) return
-      setSection('schedule')
+      const hash = String(url || '').split('#')[1] || ''
+      if (hash === 'schedule') setSection('schedule')
+      else if (hash.startsWith('meeting=')) setSection('meetings')
+      else return
       if (window.location.hash) history.replaceState(null, '', window.location.pathname + window.location.search)
     }
     open(window.location.href)
@@ -60,6 +71,7 @@ function Shell() {
   const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0)
   const todayCount = state.events.filter((e) => e.start < dayStart.getTime() + 86400000 && e.end > dayStart.getTime()
     && (e.createdBy === state.me?.id || e.guests.some((g) => g.userId === state.me?.id && g.status !== 'no'))).length
+  const liveCount = state.meetings.filter((m) => m.status === 'live').length
 
   useEffect(() => setRailOpen(false), [state.activeWorkspaceId])
   // Escape closes the sidebar on small screens
@@ -93,6 +105,11 @@ function Shell() {
             <span className="name">Schedule</span>
             {todayCount > 0 && <span className="count" title="Events today">{todayCount} today</span>}
           </button>
+          <button className={`ws-item ${section === 'meetings' ? 'active' : ''}`} onClick={() => { setSection('meetings'); setRailOpen(false) }}>
+            <span className="ws-mark"><IconVideo size={15} /></span>
+            <span className="name">Meetings</span>
+            {liveCount > 0 && <span className="count live-dot rail-live" title="Calls happening now">{liveCount} live</span>}
+          </button>
         </div>
 
         <div className="eyebrow">Workspaces</div>
@@ -125,6 +142,8 @@ function Shell() {
       <main className="main">
         {section === 'schedule' ? (
           <Schedule openMenu={() => setRailOpen(true)} />
+        ) : section === 'meetings' ? (
+          <Meetings openMenu={() => setRailOpen(true)} callId={callId} onJoin={joinMeeting} />
         ) : ws ? (
           <>
             <header className="ws-head">
@@ -190,6 +209,7 @@ function Shell() {
         )}
       </main>
 
+      <CallLayer callId={callId} setCallId={setCallId} min={callMin} setMin={setCallMin} />
       {pushOpen && <PushSettings onClose={() => setPushOpen(false)} />}
       {creating && state.me?.isOwner && <CreateWorkspace onClose={() => setCreating(false)} onDone={() => { setCreating(false); setSection('workspace'); setTab('members') }} />}
     </div>

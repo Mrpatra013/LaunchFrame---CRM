@@ -17,6 +17,8 @@ self.addEventListener('push', (event) => {
       body: data.body || '',
       tag: data.tag || undefined, // one notification per conversation: a newer one replaces it
       renotify: Boolean(data.tag), // …but still buzz for the newer one
+      // a meeting ringing: stays on screen and buzzes like a call (repeated every few seconds)
+      ...(data.call ? { requireInteraction: true, vibrate: [700, 300, 700, 300, 700] } : {}),
     })
     // other unread conversations, quietly. While a phone has no internet an iPhone keeps only the
     // newest ping, so each ping carries the rest and nothing gets lost.
