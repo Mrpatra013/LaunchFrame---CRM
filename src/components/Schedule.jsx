@@ -99,7 +99,7 @@ export default function Schedule({ openMenu }) {
         <div className="ws-head-top">
           <div>
             <button className="btn ghost sm menu-btn" onClick={openMenu} style={{ marginBottom: 12 }}><IconMenu size={15} />Menu</button>
-            <div className="eyebrow" style={{ marginBottom: 10 }}>Schedule · only you and your guests see an event</div>
+            <div className="eyebrow sched-eyebrow" style={{ marginBottom: 10 }}>Schedule · only you and your guests see an event</div>
             <h1 className="ws-title">{title}</h1>
           </div>
           <button className="btn blue" onClick={() => { const d = new Date(Math.max(Date.now(), cursor.getTime())); d.setMinutes(d.getMinutes() < 30 ? 30 : 60, 0, 0); if (!sameDay(d, cursor) && view === 'day') d.setTime(cursor.getTime() + 9 * 3600_000); newAt(d.getTime()) }}>
