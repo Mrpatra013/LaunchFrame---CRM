@@ -21,7 +21,31 @@ const cors = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } })
 
-const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
+const FALLBACK_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest']
+
+/** Google retires model names often, so ask which Flash models this key can use: newest stable first. */
+let discovered: string[] | null = null
+async function flashModels(key: string): Promise<string[]> {
+  if (discovered) return discovered
+  try {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000', { headers: { 'x-goog-api-key': key } })
+    if (!res.ok) return []
+    const data = await res.json()
+    const ver = (n: string) => Number(n.match(/gemini-(\d+(?:\.\d+)?)/)?.[1] ?? 0)
+    const names: string[] = (data?.models ?? [])
+      // deno-lint-ignore no-explicit-any
+      .filter((m: any) => (m.supportedGenerationMethods ?? []).includes('generateContent'))
+      // deno-lint-ignore no-explicit-any
+      .map((m: any) => String(m.name || '').replace(/^models\//, ''))
+      .filter((n: string) => /^gemini-\d+(\.\d+)?-flash(-lite)?$/.test(n)) // stable Flash only, no preview/exp/tts
+    names.sort((a, b) => (Number(a.includes('lite')) - Number(b.includes('lite'))) || ver(b) - ver(a))
+    discovered = names.slice(0, 4)
+    console.log('gemini models available:', discovered.join(', ') || '(none)')
+    return discovered
+  } catch {
+    return []
+  }
+}
 
 type Client = { id: string; name: string; company: string; email: string }
 export type Draft = {
@@ -106,7 +130,7 @@ ${text}`
 }
 
 async function askGemini(key: string, models: string[], prompt: string) {
-  let last = ''
+  const tried: string[] = []
   for (const model of models) {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST',
@@ -127,20 +151,20 @@ async function askGemini(key: string, models: string[], prompt: string) {
       if (/has not been used in project|is disabled|SERVICE_DISABLED/i.test(why)) return { error: 'The Gemini API is switched off for this key’s Google project. Create the key from aistudio.google.com/apikey (it switches the API on), then update GEMINI_API_KEY.', status: 502 }
       if (/location is not supported/i.test(why)) return { error: 'Google doesn’t offer the Gemini API from this server’s region.', status: 502 }
       if (res.status === 429) {
-        last = `${model}: limit reached`
+        tried.push(`${model}: limit reached`)
         continue // this model's free limit is used up: try the next one
       }
-      last = `${model}: ${res.status}${why ? ` ${why}` : ''}`
+      tried.push(`${model}: ${res.status}${why ? ` ${why.slice(0, 90)}` : ''}`)
       continue // model retired or busy: try the next one
     }
     const data = await res.json()
     const text = (data?.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? '').join('')
     if (text.trim()) return { text, model }
     console.error(`gemini ${model}: empty reply`, JSON.stringify(data).slice(0, 300))
-    last = `${model}: empty reply`
+    tried.push(`${model}: empty reply`)
   }
-  if (/limit reached/.test(last)) return { error: 'The free Gemini limit is used up for now. Try again in a minute, or fill the invoice in by hand.', status: 429 }
-  return { error: `The AI couldn’t write an invoice right now (${last}). Try again.`, status: 502 }
+  if (tried.length && tried.every((t) => t.endsWith('limit reached'))) return { error: 'The free Gemini limit is used up for now. Try again in a minute, or fill the invoice in by hand.', status: 429 }
+  return { error: `The AI couldn’t write an invoice right now. Tried ${tried.join(' · ') || 'no model'}.`, status: 502 }
 }
 
 Deno.serve(async (req) => {
@@ -173,7 +197,7 @@ Deno.serve(async (req) => {
   const defaults = { currency: profile?.currency || 'INR', tax: Number(profile?.tax_percent ?? 18), today }
 
   const preferred = Deno.env.get('GEMINI_MODEL')
-  const models = [...new Set([...(preferred ? [preferred] : []), ...FALLBACK_MODELS])]
+  const models = [...new Set([...(preferred ? [preferred] : []), ...(await flashModels(key)), ...FALLBACK_MODELS])].slice(0, 5)
   const reply = await askGemini(key, models, buildPrompt(text, (clients ?? []) as Client[], defaults))
   if ('error' in reply) return json({ error: reply.error }, reply.status)
   try {

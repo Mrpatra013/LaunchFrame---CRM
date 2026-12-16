@@ -137,4 +137,4 @@ Setup: create a LiveKit Cloud project, then in Supabase → Edge Functions → S
 - **Preview / Download PDF:** an A4 invoice in the CRM's colours. Download PDF opens the print dialog; choose "Save as PDF". Only the invoice is printed.
 - **Business profile:** name, address, GSTIN, bank/UPI details, logo, stamp and signature, default currency, tax and number prefix. Each invoice keeps a copy of these details, so changing the profile never changes old invoices.
 
-Setup: get a free API key at [Google AI Studio](https://aistudio.google.com/apikey), then in Supabase → Edge Functions → Secrets add `GEMINI_API_KEY` (optional: `GEMINI_MODEL`, default `gemini-2.5-flash`). Deploy `supabase/functions/ai-invoice`.
+Setup: get a free API key at [Google AI Studio](https://aistudio.google.com/apikey), then in Supabase → Edge Functions → Secrets add `GEMINI_API_KEY` (optional: `GEMINI_MODEL`; otherwise the function asks Google for the newest stable Gemini Flash model the key can use, since Google retires old model names). Deploy `supabase/functions/ai-invoice`.
