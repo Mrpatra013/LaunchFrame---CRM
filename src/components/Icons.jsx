@@ -191,6 +191,10 @@ export function IconChevronRight({ size = 16, className }) {
   return <svg {...base(size, className)}><path d="m9 18 6-6-6-6" /></svg>
 }
 
+export function IconSliders({ size = 16, className }) {
+  return <svg {...base(size, className)}><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>
+}
+
 export function IconClock({ size = 16, className }) {
   return <svg {...base(size, className)}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
 }

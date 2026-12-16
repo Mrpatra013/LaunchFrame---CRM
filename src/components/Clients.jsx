@@ -1,55 +1,127 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store.jsx'
 import { CURRENCIES, STATUS_LABEL, addDays, billToOf, daysFrom, fmtDay, isoDay, money, shrinkImage, statusOf } from '../lib/invoice.js'
 import { CAN_AUTOFOCUS, Modal, useConfirm } from './ui.jsx'
 import {
-  IconArrowRight, IconBuilding, IconCheck, IconCopy, IconEye, IconFileText, IconMenu, IconPencil, IconPlus,
-  IconSearch, IconSparkles, IconTrash, IconUsers, IconX,
+  IconArrowUpRight, IconBuilding, IconCalendar, IconCheck, IconClock, IconCopy, IconFileText, IconMenu, IconPencil,
+  IconPlus, IconPrinter, IconSearch, IconSliders, IconSparkles, IconTrash, IconUsers, IconX,
 } from './Icons.jsx'
 import InvoiceEditor, { newInvoice } from './InvoiceEditor.jsx'
 import InvoicePreview from './InvoicePreview.jsx'
 
-/* Clients: an AI invoice generator inside the CRM (founder and co-founders only, 0022_clients.sql).
- * Describe an invoice in plain words → Gemini writes a draft (ai-invoice Edge Function) → check it
- * in the editor → save, preview, download as PDF, mark paid. */
+/* Clients: an AI invoice builder inside the CRM (founder and co-founders only, 0022_clients.sql).
+ * One page: AI prompt → summary cards → filters → invoice list with a detail card → clients.
+ * The business profile opens in a side drawer. Phones get their own layout: swipeable cards,
+ * folded filters, and the invoice detail as a bottom sheet. */
 
-const TABS = [
-  { key: 'overview', label: 'Overview' },
-  { key: 'invoices', label: 'Invoices' },
-  { key: 'clients', label: 'Clients' },
-  { key: 'profile', label: 'Business profile' },
-]
 const EXAMPLES = [
   'Invoice Acme for 3 logo designs at ₹5,000 each, due in 15 days',
   'Website redesign for Nova Labs, ₹85,000, plus hosting ₹12,000 a year, no tax',
   'Monthly social media retainer for Bloom Café, ₹25,000, 18% GST',
 ]
+const STATUSES = ['all', 'draft', 'unpaid', 'overdue', 'paid']
+
+const sum = (list) => list.reduce((n, i) => n + i.total, 0)
+const monthKeys = (today, n = 6) => {
+  const d = new Date(`${today.slice(0, 7)}-01T00:00:00`)
+  return Array.from({ length: n }, (_, k) => {
+    const x = new Date(d.getFullYear(), d.getMonth() - (n - 1 - k), 1)
+    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`
+  })
+}
+const monthLabel = (k) => new Date(`${k}-01T00:00:00`).toLocaleDateString('en-IN', { month: 'short' })
+const initials = (name = '') => name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() || '').join('') || '?'
+/** "In 5 days", "Due today", "3 days late", "Paid 12 Dec", "Draft" */
+function dueText(inv, today) {
+  const s = statusOf(inv, today)
+  if (s === 'paid') return inv.paidAt ? `Paid ${fmtDay(isoDay(inv.paidAt), { day: 'numeric', month: 'short' })}` : 'Paid'
+  if (s === 'draft') return 'Draft'
+  if (!inv.dueDate) return 'Due on receipt'
+  const d = daysFrom(today, inv.dueDate)
+  return d === 0 ? 'Due today' : d > 0 ? `In ${d} day${d === 1 ? '' : 's'}` : `${-d} day${d === -1 ? '' : 's'} late`
+}
 
 export default function Clients({ openMenu, tab, setTab }) {
   const { state, dispatch } = useStore()
   const { billing } = state
   const [editing, setEditing] = useState(null) // editor start state
-  const [viewing, setViewing] = useState(null) // invoice id in preview
-  const [clientFilter, setClientFilter] = useState(null)
+  const [viewing, setViewing] = useState(null) // invoice id in the A4 preview
+  const [selected, setSelected] = useState(null) // invoice id in the detail card
+  const [sheet, setSheet] = useState(false) // phones: detail as a bottom sheet
+  const [profileOpen, setProfileOpen] = useState(false)
+  const [f, setF] = useState({ q: '', client: '', status: 'all', from: '', to: '' })
   const [confirmNode, ask] = useConfirm()
+  const viewRef = useRef(null)
+  const clientsRef = useRef(null)
+
+  // the rail's "Invoices" / "Client list" jump to the right part of the page
+  useEffect(() => {
+    if (!billing.loaded || editing) return
+    if (tab === 'clients') clientsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    else if (tab === 'profile') { setProfileOpen(true); setTab('overview') }
+    else viewRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [tab, billing.loaded, editing]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Escape closes the profile drawer or the phone detail sheet
+  useEffect(() => {
+    if (!profileOpen && !sheet) return
+    const onKey = (e) => { if (e.key === 'Escape') { setProfileOpen(false); setSheet(false) } }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [profileOpen, sheet])
 
   const today = isoDay()
   const cur = billing.profile?.currency || 'INR'
-  const stats = useMemo(() => {
-    const month = today.slice(0, 7)
+
+  const k = useMemo(() => {
     const mine = billing.invoices.filter((i) => i.currency === cur && i.status !== 'draft')
-    const sum = (list) => list.reduce((n, i) => n + i.total, 0)
-    const overdue = mine.filter((i) => statusOf(i, today) === 'overdue')
+    const overdue = mine.filter((i) => statusOf(i, today) === 'overdue').sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+    const soon = addDays(today, 30)
+    const dueSoon = mine.filter((i) => i.status === 'unpaid' && i.dueDate && i.dueDate >= today && i.dueDate <= soon)
+    const months = monthKeys(today)
+    const paid = mine.filter((i) => i.status === 'paid' && i.paidAt)
+    const paidDays = paid.map((i) => Math.max(0, daysFrom(i.issueDate, isoDay(i.paidAt))))
+    const byClient = new Map()
+    mine.forEach((i) => {
+      const key = i.clientId || `n:${i.billTo?.name}`
+      const x = byClient.get(key) || { name: i.billTo?.name || '—', total: 0 }
+      x.total += i.total
+      byClient.set(key, x)
+    })
     return {
-      billed: sum(mine.filter((i) => i.issueDate.startsWith(month))),
-      paid: sum(mine.filter((i) => i.status === 'paid' && i.paidAt && isoDay(i.paidAt).startsWith(month))),
+      overdue: sum(overdue), overdueList: overdue,
+      dueSoon: sum(dueSoon), dueSoonCount: dueSoon.length,
+      months, billed: months.map((m) => sum(mine.filter((i) => i.issueDate.startsWith(m)))),
+      collected: months.map((m) => sum(paid.filter((i) => isoDay(i.paidAt).startsWith(m)))),
+      avgDays: paidDays.length ? Math.round(paidDays.reduce((a, b) => a + b, 0) / paidDays.length) : null, paidCount: paid.length,
+      collectedMonth: sum(paid.filter((i) => isoDay(i.paidAt).startsWith(today.slice(0, 7)))),
       outstanding: sum(mine.filter((i) => i.status === 'unpaid')),
-      overdue: sum(overdue), overdueCount: overdue.length,
+      top: [...byClient.values()].sort((a, b) => b.total - a.total).slice(0, 3),
       other: billing.invoices.some((i) => i.currency !== cur),
     }
   }, [billing.invoices, cur, today])
 
-  const open = (start) => { setViewing(null); setEditing(start) }
+  const counts = useMemo(() => {
+    const n = { all: billing.invoices.length, draft: 0, unpaid: 0, overdue: 0, paid: 0 }
+    billing.invoices.forEach((i) => { n[statusOf(i, today)] += 1 })
+    return n
+  }, [billing.invoices, today])
+
+  const list = useMemo(() => {
+    const needle = f.q.trim().toLowerCase()
+    const order = { overdue: 0, unpaid: 1, draft: 2, paid: 3 }
+    return billing.invoices
+      .filter((i) => (!f.client || i.clientId === f.client)
+        && (f.status === 'all' || statusOf(i, today) === f.status)
+        && (!f.from || i.issueDate >= f.from) && (!f.to || i.issueDate <= f.to)
+        && (!needle || [i.number, i.billTo?.name, i.billTo?.company, i.billTo?.email].some((x) => x?.toLowerCase().includes(needle))))
+      .sort((a, b) => (f.status === 'all' ? order[statusOf(a, today)] - order[statusOf(b, today)] : 0)
+        || (a.dueDate || '9999').localeCompare(b.dueDate || '9999') || b.issueDate.localeCompare(a.issueDate))
+  }, [billing.invoices, f, today])
+  const activeFilters = [f.q, f.client, f.status !== 'all', f.from, f.to].filter(Boolean).length
+  const current = list.find((i) => i.id === selected) || list[0] || null
+
+  const open = (start) => { setViewing(null); setSheet(false); setEditing(start) }
   const create = (seed) => open(newInvoice(billing.profile, seed))
   const duplicate = (inv) => {
     const gap = inv.dueDate ? daysFrom(inv.issueDate, inv.dueDate) : null
@@ -57,7 +129,7 @@ export default function Clients({ openMenu, tab, setTab }) {
   }
   const remove = async (inv) => {
     if (await ask({ title: 'Delete invoice?', message: `${inv.number} for ${inv.billTo?.name || 'this client'} will be deleted for good.`, confirmLabel: 'Delete' })) {
-      if (await dispatch({ type: 'deleteInvoice', id: inv.id })) setViewing((x) => (x === inv.id ? null : x))
+      if (await dispatch({ type: 'deleteInvoice', id: inv.id })) { setViewing((x) => (x === inv.id ? null : x)); setSheet(false) }
     }
   }
   const actions = {
@@ -66,6 +138,7 @@ export default function Clients({ openMenu, tab, setTab }) {
     duplicate, remove,
     status: (inv, status) => dispatch({ type: 'setInvoiceStatus', id: inv.id, status }),
   }
+  const pick = (inv) => { setSelected(inv.id); setSheet(true) }
 
   if (editing) {
     return (
@@ -73,7 +146,7 @@ export default function Clients({ openMenu, tab, setTab }) {
         key={editing.id || 'new'}
         start={editing}
         onClose={() => setEditing(null)}
-        onSaved={(inv) => { setEditing(null); setTab('invoices'); setViewing(inv.id) }}
+        onSaved={(inv) => { setEditing(null); setSelected(inv.id); setViewing(inv.id) }}
       />
     )
   }
@@ -82,48 +155,282 @@ export default function Clients({ openMenu, tab, setTab }) {
 
   return (
     <>
-      <header className="ws-head sched-head meet-head bill-head">
+      <header className="ws-head bd-head">
         <div className="ws-head-top">
           <div>
             <button className="btn ghost sm menu-btn" onClick={openMenu} style={{ marginBottom: 12 }}><IconMenu size={15} />Menu</button>
-            <div className="eyebrow sched-eyebrow" style={{ marginBottom: 10 }}>Clients · Invoices</div>
-            <h1 className="ws-title">Clients</h1>
+            <div className="eyebrow sched-eyebrow">Clients · AI invoice builder</div>
+            <h1 className="ws-title">Invoices</h1>
           </div>
-          <button className="btn blue meet-start" onClick={() => create()}><IconPlus size={15} />New invoice</button>
+          <div className="bd-head-acts">
+            <button className="bd-round" onClick={() => setProfileOpen(true)} title="Business profile" aria-label="Business profile"><IconSliders size={17} /></button>
+            <button className="btn blue bd-create" onClick={() => create()}><IconPlus size={15} /><span>Create invoice</span></button>
+          </div>
         </div>
-        <dl className="meet-stats bill-stats">
-          <div><dt>Billed this month</dt><dd>{money(stats.billed, cur, { whole: true })}</dd></div>
-          <div><dt>Paid this month</dt><dd className="ok">{money(stats.paid, cur, { whole: true })}</dd></div>
-          <div><dt>Outstanding</dt><dd>{money(stats.outstanding, cur, { whole: true })}</dd></div>
-          <div className={stats.overdueCount ? 'late' : ''}><dt>Overdue</dt><dd>{money(stats.overdue, cur, { whole: true })}{stats.overdueCount > 0 && <small> · {stats.overdueCount}</small>}</dd></div>
-        </dl>
-        <nav className="tabs" role="tablist" aria-label="Clients sections">
-          {TABS.map((t) => (
-            <button key={t.key} role="tab" aria-selected={tab === t.key} className={`tab ${tab === t.key ? 'active' : ''}`}
-              onClick={(e) => { setTab(t.key); e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' }) }}>
-              {t.label}
-              {t.key === 'invoices' && billing.invoices.length > 0 && <span className="n">{billing.invoices.length}</span>}
-              {t.key === 'clients' && billing.clients.length > 0 && <span className="n">{billing.clients.length}</span>}
-            </button>
-          ))}
-        </nav>
       </header>
 
-      {!billing.loaded ? (
-        <div className="view"><p className="muted">Loading…</p></div>
-      ) : (
-        <div key={tab} className="view bill-view">
-          {tab === 'overview' && <Overview onDraft={create} go={setTab} actions={actions} />}
-          {tab === 'invoices' && <Invoices onDraft={create} actions={actions} clientFilter={clientFilter} setClientFilter={setClientFilter} />}
-          {tab === 'clients' && <ClientList onInvoices={(id) => { setClientFilter(id); setTab('invoices') }} onBill={(c) => create({ clientId: c.id, billTo: billToOf(c) })} />}
-          {tab === 'profile' && <Profile />}
-          {stats.other && tab === 'overview' && <p className="muted bill-foot">Totals above count {cur} invoices only.</p>}
+      <div className="view bd-view" ref={viewRef}>
+        {!billing.loaded ? <p className="muted">Loading…</p> : (
+          <>
+            {!billing.profile?.name && (
+              <button className="bill-setup bd-setup" onClick={() => setProfileOpen(true)}>
+                <IconBuilding size={18} />
+                <span><b>Add your business details</b><small>Name, address, GSTIN, logo and bank details appear on every invoice.</small></span>
+                <IconArrowUpRight size={15} />
+              </button>
+            )}
+
+            <AiBox onDraft={create} />
+
+            <section className="bd-kpis" aria-label="Summary">
+              <article className="bd-kpi">
+                <div className="bd-kpi-top"><span>Overdue</span><i className="bd-ico late"><IconClock size={15} /></i></div>
+                <b className="bd-big">{money(k.overdue, cur, { whole: true })}</b>
+                <small className={k.overdueList.length ? 'late' : 'muted'}>{k.overdueList.length ? `${k.overdueList.length} invoice${k.overdueList.length === 1 ? '' : 's'} past due` : 'Nothing overdue'}</small>
+                <ul className="bd-late">
+                  {k.overdueList.slice(0, 3).map((i) => (
+                    <li key={i.id}><button onClick={() => pick(i)}><span className="bd-av sm">{initials(i.billTo?.name)}</span><span className="grow">{i.billTo?.name || '—'}</span><em>{-daysFrom(today, i.dueDate)}d</em></button></li>
+                  ))}
+                  {!k.overdueList.length && <li className="bd-calm">All clients are paid up or not yet due.</li>}
+                </ul>
+              </article>
+
+              <article className="bd-kpi">
+                <div className="bd-kpi-top"><span>Due in the next 30 days</span><i className="bd-ico"><IconCalendar size={15} /></i></div>
+                <b className="bd-big">{money(k.dueSoon, cur, { whole: true })}</b>
+                <small className="muted">{k.dueSoonCount} invoice{k.dueSoonCount === 1 ? '' : 's'} · billed per month ↓</small>
+                <Bars values={k.billed} labels={k.months.map(monthLabel)} cur={cur} />
+              </article>
+
+              <article className="bd-kpi">
+                <div className="bd-kpi-top"><span>Average time to get paid</span><i className="bd-ico"><IconClock size={15} /></i></div>
+                <b className="bd-big">{k.avgDays === null ? '—' : k.avgDays}<span className="bd-unit">{k.avgDays === null ? '' : k.avgDays === 1 ? ' day' : ' days'}</span></b>
+                <small className="muted">{k.paidCount ? `Across ${k.paidCount} paid invoice${k.paidCount === 1 ? '' : 's'} · collected ↓` : 'Shows once invoices are paid'}</small>
+                <Line values={k.collected} labels={k.months.map(monthLabel)} cur={cur} />
+              </article>
+
+              <article className="bd-kpi bd-kpi-blue">
+                <div className="bd-kpi-top"><span>Collected this month</span><button className="bd-ico light" onClick={() => setF({ q: '', client: '', status: 'paid', from: '', to: '' })} title="Show paid invoices" aria-label="Show paid invoices"><IconArrowUpRight size={15} /></button></div>
+                <b className="bd-big">{money(k.collectedMonth, cur, { whole: true })}</b>
+                <small>Outstanding {money(k.outstanding, cur, { whole: true })}</small>
+                <div className="bd-tops">
+                  {k.top.length ? k.top.map((c, n) => (
+                    <div key={c.name} className={`bd-top ${n === 0 ? 'on' : ''}`}>
+                      <span className="bd-av sm">{initials(c.name)}</span>
+                      <b>{money(c.total, cur, { whole: true })}</b>
+                      <small>{c.name}</small>
+                    </div>
+                  )) : <p className="bd-calm light">Your top clients show here.</p>}
+                </div>
+              </article>
+            </section>
+            {k.other && <p className="muted bd-note">Totals count {cur} invoices only.</p>}
+
+            <Filters f={f} setF={setF} active={activeFilters} clients={billing.clients} counts={counts} />
+
+            <section className="bd-panel" aria-label="Invoices">
+              <div className="bd-list">
+                <div className="bd-list-head">
+                  <h2>{f.status === 'all' ? 'All invoices' : `${STATUS_LABEL[f.status]} invoices`}</h2>
+                  <span className="bd-count">{list.length}</span>
+                </div>
+                {list.length ? (
+                  <ul>
+                    {list.map((i) => {
+                      const s = statusOf(i, today)
+                      return (
+                        <li key={i.id}>
+                          <button className={`bd-row ${current?.id === i.id ? 'on' : ''}`} onClick={() => pick(i)}>
+                            <span className="bd-av">{initials(i.billTo?.name)}</span>
+                            <span className="bd-row-main">
+                              <b># {i.number}</b>
+                              <small>{i.billTo?.name || '—'} · <span className={s === 'overdue' ? 'late' : ''}>{dueText(i, today)}</span></small>
+                            </span>
+                            <span className={`bd-pill ${s}`}>{STATUS_LABEL[s]}</span>
+                            <span className="bd-row-amt">{money(i.total, i.currency, { whole: true })}</span>
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                ) : (
+                  <div className="bd-empty">
+                    <IconFileText size={22} />
+                    <b>{billing.invoices.length ? 'Nothing matches' : 'No invoices yet'}</b>
+                    <p>{billing.invoices.length ? 'Try other filters.' : 'Describe one in the AI box above, or create one by hand.'}</p>
+                    {!billing.invoices.length && <button className="btn cream sm" onClick={() => create()}><IconPlus size={14} />Create invoice</button>}
+                  </div>
+                )}
+              </div>
+              <div className={`bd-detail-wrap ${sheet && current ? 'open' : ''}`} onMouseDown={(e) => e.target === e.currentTarget && setSheet(false)}>
+                {current ? <Detail inv={current} today={today} actions={actions} onClose={() => setSheet(false)} /> : (
+                  <div className="bd-detail bd-detail-empty"><IconSparkles size={22} /><p>Pick an invoice to see its details here.</p></div>
+                )}
+              </div>
+            </section>
+
+            <section className="bd-clients-sec" ref={clientsRef} aria-label="Clients">
+              <ClientList
+                onInvoices={(id) => { setF({ q: '', client: id, status: 'all', from: '', to: '' }); viewRef.current?.querySelector('.bd-filters')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }}
+                onBill={(c) => create({ clientId: c.id, billTo: billToOf(c) })}
+              />
+            </section>
+          </>
+        )}
+      </div>
+
+      {profileOpen && (
+        <div className="bd-drawer-wrap" onMouseDown={(e) => e.target === e.currentTarget && setProfileOpen(false)}>
+          <aside className="bd-drawer" role="dialog" aria-label="Business profile">
+            <div className="bd-drawer-head">
+              <div><span className="eyebrow">Shown on every invoice</span><h2>Business profile</h2></div>
+              <button className="icon-btn" onClick={() => setProfileOpen(false)} aria-label="Close"><IconX size={18} /></button>
+            </div>
+            <Profile />
+          </aside>
         </div>
       )}
-
       {viewed && <InvoicePreview invoice={viewed} onClose={() => setViewing(null)} onEdit={() => actions.edit(viewed)} />}
       {confirmNode}
     </>
+  )
+}
+
+/* ------------------------------------------------------------------ charts */
+
+function Bars({ values, labels, cur }) {
+  const max = Math.max(...values, 1)
+  const last = values.length - 1
+  return (
+    <div className="bd-bars" role="img" aria-label={`Billed per month: ${values.map((v, i) => `${labels[i]} ${money(v, cur, { whole: true })}`).join(', ')}`}>
+      {values.map((v, i) => (
+        <div key={i} className="bd-bar" title={`${labels[i]}: ${money(v, cur, { whole: true })}`}>
+          <span style={{ height: `${Math.max(6, (v / max) * 100)}%` }} className={i === last ? 'on' : v ? '' : 'nil'} />
+          <em>{labels[i]}</em>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Line({ values, labels, cur }) {
+  const W = 200, H = 64, max = Math.max(...values, 1)
+  const pts = values.map((v, i) => [(i / (values.length - 1)) * W, H - 6 - (v / max) * (H - 14)])
+  const d = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
+  return (
+    <div className="bd-line" role="img" aria-label={`Collected per month: ${values.map((v, i) => `${labels[i]} ${money(v, cur, { whole: true })}`).join(', ')}`}>
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+        <path d={`${d} L${W},${H} L0,${H} Z`} className="area" />
+        <path d={d} className="stroke" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <div className="bd-line-dots">
+        {pts.map(([x, y], i) => <span key={i} style={{ left: `${(x / W) * 100}%`, top: `${(y / H) * 100}%` }} title={`${labels[i]}: ${money(values[i], cur, { whole: true })}`} />)}
+      </div>
+      <div className="bd-line-x">{labels.map((l, i) => <em key={i}>{l}</em>)}</div>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ filters */
+
+function Filters({ f, setF, active, clients, counts }) {
+  const [open, setOpen] = useState(false) // phones: folded by default
+  const set = (p) => setF((x) => ({ ...x, ...p }))
+  return (
+    <section className="bd-filters" aria-label="Filters">
+      <div className="bd-filters-top">
+        <button className="bd-filter-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+          <span className="bd-ft-long">Active filters</span><span className="bd-ft-short">Filters</span> <span className="bd-count dark">{active}</span>
+        </button>
+        <div className="bd-seg" role="group" aria-label="Status">
+          {STATUSES.map((s) => (
+            <button key={s} className={f.status === s ? 'on' : ''} onClick={() => set({ status: s })}>
+              {s === 'all' ? 'All' : STATUS_LABEL[s]}{s !== 'all' && counts[s] > 0 && <span>{counts[s]}</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className={`bd-filter-fields ${open ? 'open' : ''}`}>
+        <select className="bd-field" value={f.client} onChange={(e) => set({ client: e.target.value })} aria-label="Client">
+          <option value="">All clients</option>
+          {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        <label className="bd-field bd-date"><span>From</span><input type="date" value={f.from} onChange={(e) => set({ from: e.target.value })} aria-label="Issued from" /></label>
+        <label className="bd-field bd-date"><span>To</span><input type="date" value={f.to} min={f.from || undefined} onChange={(e) => set({ to: e.target.value })} aria-label="Issued until" /></label>
+        <label className="bd-field bd-search"><input value={f.q} onChange={(e) => set({ q: e.target.value })} placeholder="Invoice # or client" aria-label="Search invoices" /><IconSearch size={15} /></label>
+        {active > 0 && <button className="link bd-clear" onClick={() => setF({ q: '', client: '', status: 'all', from: '', to: '' })}>Clear</button>}
+      </div>
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------------ invoice detail */
+
+function Detail({ inv, today, actions, onClose }) {
+  const s = statusOf(inv, today)
+  const to = inv.billTo || {}
+  const items = (inv.items || []).filter((it) => it.description?.trim() || Number(it.unitPrice) > 0)
+  const shown = items.slice(0, 5)
+  const sub = inv.subtotal ?? items.reduce((n, it) => n + (Number(it.qty) || 0) * (Number(it.unitPrice) || 0), 0)
+  return (
+    <article className="bd-detail" aria-label={`Invoice ${inv.number}`}>
+      <span className="bd-grab" aria-hidden="true" />
+      <div className="bd-detail-top">
+        <div className="bd-dt-col">
+          <span className="bd-lbl">Invoice details</span>
+          <div className="bd-dt-no"><b># {inv.number}</b><span className={`bd-pill ${s} light`}>{STATUS_LABEL[s]}</span></div>
+          <small>{fmtDay(inv.issueDate)} · {dueText(inv, today)}</small>
+        </div>
+        <div className="bd-dt-col">
+          <span className="bd-lbl">Client</span>
+          <div className="bd-dt-client">
+            <span className="bd-av light">{initials(to.name)}</span>
+            <span><b>{to.name || '—'}</b><small>{to.company && to.company !== to.name ? to.company : to.email || to.phone || 'No contact saved'}</small></span>
+          </div>
+        </div>
+        <button className="icon-btn bd-sheet-x" onClick={onClose} aria-label="Close"><IconX size={18} /></button>
+      </div>
+
+      <div className="bd-items">
+        {shown.map((it, n) => (
+          <div key={it.key || n} className="bd-item">
+            <IconArrowUpRight size={14} />
+            <b>{money((Number(it.qty) || 0) * (Number(it.unitPrice) || 0), inv.currency, { whole: true })}</b>
+            <small>{it.description || '—'}{Number(it.qty) > 1 ? ` · ×${Number(it.qty)}` : ''}</small>
+          </div>
+        ))}
+        {items.length > shown.length && <div className="bd-item more"><b>+{items.length - shown.length}</b><small>more lines</small></div>}
+        <button className="bd-item add" onClick={() => actions.edit(inv)}><IconPlus size={18} /><small>{inv.status === 'draft' ? 'Add or edit items' : 'Edit invoice'}</small></button>
+      </div>
+
+      <div className="bd-detail-foot">
+        <dl>
+          <div><dt>Sub total</dt><dd>{money(sub, inv.currency)}</dd></div>
+          <div><dt>Total</dt><dd>{money(inv.total, inv.currency)}</dd></div>
+          <div><dt>Balance due</dt><dd>{money(s === 'paid' ? 0 : inv.total, inv.currency)}</dd></div>
+        </dl>
+        <div className="bd-detail-acts">
+          <button className="bd-round light" onClick={() => actions.view(inv)} title="Preview / Download PDF" aria-label="Preview or download PDF"><IconPrinter size={16} /></button>
+          <button className="bd-round light" onClick={() => actions.duplicate(inv)} title="Duplicate" aria-label="Duplicate"><IconCopy size={15} /></button>
+          <button className="bd-round light" onClick={() => actions.edit(inv)} title="Edit" aria-label="Edit"><IconPencil size={15} /></button>
+          <button className="bd-round light danger" onClick={() => actions.remove(inv)} title="Delete" aria-label="Delete"><IconTrash size={15} /></button>
+          {inv.status === 'paid'
+            ? <button className="btn cream bd-main-act" onClick={() => actions.status(inv, 'unpaid')}><IconX size={15} />Mark unpaid</button>
+            : inv.status === 'draft'
+              ? <button className="btn cream bd-main-act" onClick={() => actions.status(inv, 'unpaid')}><IconCheck size={15} />Issue invoice</button>
+              : <button className="btn cream bd-main-act" onClick={() => actions.status(inv, 'paid')}><IconCheck size={15} />Mark paid</button>}
+        </div>
+      </div>
+    </article>
+  )
+}
+
+function Empty({ icon, title, text, children }) {
+  return (
+    <div className="meet-empty bill-empty">
+      <span className="meet-empty-ico">{icon}</span>
+      <div><b>{title}</b><p className="muted">{text}</p>{children}</div>
+    </div>
   )
 }
 
@@ -152,7 +459,7 @@ function AiBox({ onDraft, compact = false }) {
     })
   }
   return (
-    <form className={`ai-box ${compact ? 'compact' : ''}`} onSubmit={go}>
+    <form className={`ai-box bd-ai ${compact ? 'compact' : ''}`} onSubmit={go}>
       {!compact && (
         <div className="ai-box-head">
           <span className="ai-mark"><IconSparkles size={18} /></span>
@@ -164,7 +471,7 @@ function AiBox({ onDraft, compact = false }) {
       )}
       <div className="ai-input">
         <textarea
-          value={text} onChange={(e) => setText(e.target.value)} maxLength={3000} rows={compact ? 1 : 3}
+          value={text} onChange={(e) => setText(e.target.value)} maxLength={3000} rows={compact ? 1 : 2}
           placeholder={compact ? 'Describe an invoice… e.g. 3 logo designs for Acme at ₹5,000, due in 15 days' : 'e.g. Invoice Acme Pvt Ltd for 3 logo designs at ₹5,000 each and a brand guide for ₹12,000, due in 15 days'}
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || compact) && !e.shiftKey) go(e) }}
           aria-label="Describe the invoice"
@@ -179,196 +486,6 @@ function AiBox({ onDraft, compact = false }) {
         </div>
       )}
     </form>
-  )
-}
-
-/* ------------------------------------------------------------------ overview */
-
-function Overview({ onDraft, go, actions }) {
-  const { state } = useStore()
-  const { invoices, clients, profile } = state.billing
-  const recent = invoices.slice(0, 6)
-  const top = useMemo(() => {
-    const by = new Map()
-    invoices.filter((i) => i.status !== 'draft').forEach((i) => {
-      const key = i.clientId || `name:${i.billTo?.name}`
-      const x = by.get(key) || { name: i.billTo?.name || '—', total: 0, open: 0, n: 0, currency: i.currency }
-      if (i.currency === x.currency) { x.total += i.total; if (i.status === 'unpaid') x.open += i.total }
-      x.n += 1
-      by.set(key, x)
-    })
-    return [...by.values()].sort((a, b) => b.total - a.total).slice(0, 5)
-  }, [invoices])
-
-  return (
-    <div className="bill-ov">
-      <AiBox onDraft={onDraft} />
-      {!profile?.name && (
-        <button className="bill-setup" onClick={() => go('profile')}>
-          <IconBuilding size={18} />
-          <span><b>Add your business details</b><small>Name, address, GSTIN, logo and bank details appear on every invoice.</small></span>
-          <IconArrowRight size={15} />
-        </button>
-      )}
-      <div className="ov-grid">
-        <section className="card">
-          <div className="bill-card-head"><span className="eyebrow">Recent invoices</span>{invoices.length > 0 && <button className="link" onClick={() => go('invoices')}>See all</button>}</div>
-          {recent.length ? (
-            <div className="list">
-              {recent.map((i) => (
-                <button key={i.id} className="list-row bill-row" onClick={() => actions.view(i)}>
-                  <span className="grow"><span className="t">{i.billTo?.name || '—'}</span><small className="mono muted">{i.number} · {fmtDay(i.issueDate, { day: 'numeric', month: 'short' })}</small></span>
-                  <span className="bill-amt">{money(i.total, i.currency)}</span>
-                  <StatusBadge inv={i} />
-                </button>
-              ))}
-            </div>
-          ) : <Empty icon={<IconFileText size={20} />} title="No invoices yet" text="Describe one above, or start from a blank invoice." />}
-        </section>
-        <section className="card">
-          <div className="bill-card-head"><span className="eyebrow">Top clients</span>{clients.length > 0 && <button className="link" onClick={() => go('clients')}>All clients</button>}</div>
-          {top.length ? (
-            <div className="list">
-              {top.map((c) => (
-                <div key={c.name} className="list-row">
-                  <span className="bill-initial">{(c.name[0] || '?').toUpperCase()}</span>
-                  <span className="grow"><span className="t">{c.name}</span><small className="muted">{c.n} invoice{c.n === 1 ? '' : 's'}{c.open > 0 ? ` · ${money(c.open, c.currency, { whole: true })} due` : ''}</small></span>
-                  <span className="bill-amt">{money(c.total, c.currency, { whole: true })}</span>
-                </div>
-              ))}
-            </div>
-          ) : <Empty icon={<IconUsers size={20} />} title="No billed clients yet" text="Clients show here once you issue invoices." />}
-        </section>
-      </div>
-    </div>
-  )
-}
-
-function StatusBadge({ inv }) {
-  const s = statusOf(inv)
-  return <span className={`inv-badge ${s}`}>{STATUS_LABEL[s]}</span>
-}
-
-function Empty({ icon, title, text, children }) {
-  return (
-    <div className="meet-empty bill-empty">
-      <span className="meet-empty-ico">{icon}</span>
-      <div><b>{title}</b><p className="muted">{text}</p>{children}</div>
-    </div>
-  )
-}
-
-/* ------------------------------------------------------------------ invoices */
-
-const FILTERS = ['all', 'draft', 'unpaid', 'overdue', 'paid']
-const SORTS = {
-  number: (i) => i.number, client: (i) => (i.billTo?.name || '').toLowerCase(), issue: (i) => i.issueDate,
-  due: (i) => i.dueDate || '9999', amount: (i) => i.total, status: (i) => ['overdue', 'unpaid', 'draft', 'paid'].indexOf(statusOf(i)),
-}
-
-function Invoices({ onDraft, actions, clientFilter, setClientFilter }) {
-  const { state } = useStore()
-  const { invoices, clients } = state.billing
-  const [q, setQ] = useState('')
-  const [status, setStatus] = useState('all')
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState('')
-  const [sort, setSort] = useState({ key: 'issue', dir: -1 })
-  const client = clientFilter && clients.find((c) => c.id === clientFilter)
-
-  const counts = useMemo(() => {
-    const n = { all: invoices.length, draft: 0, unpaid: 0, overdue: 0, paid: 0 }
-    invoices.forEach((i) => { n[statusOf(i)] += 1 })
-    return n
-  }, [invoices])
-
-  const list = useMemo(() => {
-    const needle = q.trim().toLowerCase()
-    const rows = invoices.filter((i) =>
-      (!clientFilter || i.clientId === clientFilter)
-      && (status === 'all' || statusOf(i) === status)
-      && (!from || i.issueDate >= from) && (!to || i.issueDate <= to)
-      && (!needle || [i.number, i.billTo?.name, i.billTo?.company, i.billTo?.email].some((x) => x?.toLowerCase().includes(needle))))
-    const f = SORTS[sort.key]
-    return rows.sort((a, b) => { const x = f(a), y = f(b); return (x < y ? -1 : x > y ? 1 : 0) * sort.dir })
-  }, [invoices, q, status, from, to, sort, clientFilter])
-
-  const th = (key, label, cls = '') => (
-    <th className={cls}>
-      <button className={`th-sort ${sort.key === key ? 'on' : ''}`} onClick={() => setSort((s) => ({ key, dir: s.key === key ? -s.dir : key === 'client' || key === 'number' ? 1 : -1 }))}>
-        {label}{sort.key === key && <span aria-hidden="true">{sort.dir > 0 ? '↑' : '↓'}</span>}
-      </button>
-    </th>
-  )
-  const filtered = q || status !== 'all' || from || to || clientFilter
-
-  return (
-    <div className="bill-inv">
-      <AiBox onDraft={onDraft} compact />
-
-      <div className="bill-tools">
-        <label className="bill-search"><IconSearch size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search client, number, email" aria-label="Search invoices" /></label>
-        <div className="seg bill-seg" role="group" aria-label="Status">
-          {FILTERS.map((f) => (
-            <button key={f} className={status === f ? 'on' : ''} onClick={() => setStatus(f)}>
-              {f === 'all' ? 'All' : STATUS_LABEL[f]}{counts[f] > 0 && <span className="seg-n">{counts[f]}</span>}
-            </button>
-          ))}
-        </div>
-        <div className="bill-dates">
-          <input className="input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Issued from" title="Issued from" />
-          <span className="muted">to</span>
-          <input className="input" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="Issued until" title="Issued until" />
-        </div>
-        {filtered && <button className="link" onClick={() => { setQ(''); setStatus('all'); setFrom(''); setTo(''); setClientFilter(null) }}>Clear</button>}
-      </div>
-      {client && (
-        <div className="bill-chip-row"><span className="chip blue">Client: {client.name}<button onClick={() => setClientFilter(null)} aria-label="Show all clients"><IconX size={12} /></button></span></div>
-      )}
-
-      {list.length ? (
-        <div className="card bill-table-wrap">
-          <table className="table bill-table">
-            <thead>
-              <tr>{th('number', 'Invoice')}{th('client', 'Client')}{th('issue', 'Issued', 'hide-sm hide-md')}{th('due', 'Due', 'hide-sm')}{th('amount', 'Amount', 'r')}{th('status', 'Status')}<th aria-label="Actions" /></tr>
-            </thead>
-            <tbody>
-              {list.map((i) => <InvoiceRow key={i.id} inv={i} actions={actions} />)}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <div className="card">
-          {invoices.length
-            ? <Empty icon={<IconSearch size={20} />} title="Nothing matches" text="Try another search or status." />
-            : <Empty icon={<IconFileText size={20} />} title="No invoices yet" text="Describe one in the AI box above, or start from a blank invoice." />}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function InvoiceRow({ inv, actions }) {
-  const s = statusOf(inv)
-  const late = s === 'overdue'
-  return (
-    <tr className="bill-tr" onClick={() => actions.view(inv)}>
-      <td className="mono bill-no">{inv.number}</td>
-      <td className="bill-client"><b>{inv.billTo?.name || '—'}</b>{inv.billTo?.company && inv.billTo.company !== inv.billTo.name && <small className="muted">{inv.billTo.company}</small>}</td>
-      <td className="hide-sm hide-md mono muted bill-date">{fmtDay(inv.issueDate, { day: 'numeric', month: 'short', year: '2-digit' })}</td>
-      <td className={`hide-sm mono bill-date bill-due ${late ? 'due late' : 'muted'}`}>{inv.dueDate ? fmtDay(inv.dueDate, { day: 'numeric', month: 'short', year: '2-digit' }) : '—'}</td>
-      <td className="r bill-amt">{money(inv.total, inv.currency)}</td>
-      <td className="bill-st"><StatusBadge inv={inv} /></td>
-      <td className="bill-acts" onClick={(e) => e.stopPropagation()}>
-        {inv.status === 'paid'
-          ? <button className="icon-btn" title="Mark unpaid" aria-label="Mark unpaid" onClick={() => actions.status(inv, 'unpaid')}><IconX size={15} /></button>
-          : <button className="icon-btn ok" title="Mark paid" aria-label="Mark paid" onClick={() => actions.status(inv, 'paid')}><IconCheck size={15} /></button>}
-        <button className="icon-btn hide-xs hide-md" title="Preview" aria-label="Preview" onClick={() => actions.view(inv)}><IconEye size={15} /></button>
-        <button className="icon-btn" title="Edit" aria-label="Edit" onClick={() => actions.edit(inv)}><IconPencil size={14} /></button>
-        <button className="icon-btn hide-xs" title="Duplicate" aria-label="Duplicate" onClick={() => actions.duplicate(inv)}><IconCopy size={14} /></button>
-        <button className="icon-btn danger" title="Delete" aria-label="Delete" onClick={() => actions.remove(inv)}><IconTrash size={14} /></button>
-      </td>
-    </tr>
   )
 }
 
@@ -403,9 +520,12 @@ function ClientList({ onInvoices, onBill }) {
 
   return (
     <div className="bill-clients">
-      <div className="bill-tools">
-        <label className="bill-search"><IconSearch size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search clients" aria-label="Search clients" /></label>
-        <button className="btn ghost sm" onClick={() => setEdit({})}><IconPlus size={14} />Add client</button>
+      <div className="bd-sec-head">
+        <div><h2>Clients</h2><p className="muted">{clients.length ? `${clients.length} saved · billed and outstanding per client` : 'People and companies you bill'}</p></div>
+        <div className="bd-sec-tools">
+          <label className="bd-field bd-search"><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search clients" aria-label="Search clients" /><IconSearch size={15} /></label>
+          <button className="btn ghost sm" onClick={() => setEdit({})}><IconPlus size={14} />Add client</button>
+        </div>
       </div>
       {list.length ? (
         <div className="client-grid">
