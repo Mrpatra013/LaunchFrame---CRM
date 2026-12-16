@@ -45,7 +45,7 @@ export default function InvoicePreview({ invoice: given, onClose, onEdit }) {
       </div>
       {/* the A4 sheet keeps its desktop layout everywhere; on small screens it is shrunk to fit */}
       <div className="inv-fit" ref={fitRef}>
-        <div className="inv-zoom" style={{ zoom: scale }}>
+        <div className={`inv-zoom${scale < 0.75 ? ' small' : ''}`} style={{ zoom: scale }}>
           <InvoiceSheet invoice={invoice} />
         </div>
       </div>

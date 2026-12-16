@@ -1380,6 +1380,13 @@ html:has(.inv-overlay), body:has(.inv-overlay) { overflow: hidden; }
   .inv-line .a { grid-row: 3; }
 }
 /* small screens: same A4 design, shrunk to fit (see InvoicePreview's zoom) */
+/* phones: quieter label chips (TEL, MAIL, NO., ISSUED) so the details don't crowd; print keeps the full size */
+@media screen {
+  .inv-zoom.small .inv-contact i, .inv-zoom.small .inv-meta i { font-size: 7px; padding: 2px 3px; border-radius: 3px; letter-spacing: .06em; opacity: .85; }
+  .inv-zoom.small .inv-contact li { grid-template-columns: 30px minmax(0, 1fr); gap: 8px; align-items: center; }
+  .inv-zoom.small .inv-meta { gap: 8px 14px; }
+  .inv-zoom.small .inv-meta span { gap: 5px; }
+}
 .inv-fit { width: 100%; max-width: 794px; margin: 0 auto; }
 .inv-fit .inv-sheet { width: 794px; max-width: none; }
 @media screen and (max-width: 820px) {
