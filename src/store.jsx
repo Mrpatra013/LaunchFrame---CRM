@@ -126,6 +126,28 @@ function toWorkspace(row, uid, { members, channels, messages, tasks, reads, reac
   }
 }
 
+/* Clients: database rows → app objects */
+const msOf = (t) => (t ? new Date(t).getTime() : null)
+const toClient = (r) => ({
+  id: r.id, name: r.name, company: r.company || '', email: r.email || '', phone: r.phone || '', address: r.address || '',
+  gstin: r.gstin || '', notes: r.notes || '', createdAt: msOf(r.created_at),
+})
+const toInvoice = (r) => ({
+  id: r.id, number: r.number, clientId: r.client_id, billTo: r.bill_to || {}, billFrom: r.bill_from || {},
+  issueDate: r.issue_date, dueDate: r.due_date, currency: r.currency,
+  items: (r.items || []).map((it) => ({ description: it.description || '', qty: Number(it.qty) || 0, unitPrice: Number(it.unit_price) || 0 })),
+  taxPercent: Number(r.tax_percent) || 0, discount: Number(r.discount) || 0, notes: r.notes || '',
+  status: r.status, paidAt: msOf(r.paid_at), subtotal: Number(r.subtotal) || 0, tax: Number(r.tax) || 0, total: Number(r.total) || 0,
+  createdBy: r.created_by, createdAt: msOf(r.created_at), updatedAt: msOf(r.updated_at),
+})
+const toProfile = (r) => r && ({
+  name: r.name || '', email: r.email || '', phone: r.phone || '', address: r.address || '', gstin: r.gstin || '',
+  logo: r.logo || null, stamp: r.stamp || null, signature: r.signature || null,
+  signatureName: r.signature_name || '', signatureTitle: r.signature_title || '',
+  currency: r.currency || 'INR', taxPercent: Number(r.tax_percent ?? 18), invoicePrefix: r.invoice_prefix || 'INV',
+  paymentInfo: r.payment_info || '', defaultNotes: r.default_notes || '',
+})
+
 const must = ({ data, error }) => {
   if (error) throw error
   return data
@@ -134,6 +156,9 @@ const must = ({ data, error }) => {
 const friendly = (e) => {
   const msg = e?.message || String(e)
   if (/channels_workspace_id_name_key/.test(msg)) return 'A channel with that name already exists.'
+  if (/invoices_number_key/.test(msg)) return 'That invoice number is already used. Pick another.'
+  if (/business_profile_(logo|stamp|signature)_check/.test(msg)) return 'That image is too big. Try a smaller one.'
+  if (/invoices_check/.test(msg)) return 'The due date can’t be before the issue date.'
   if (/row-level security|permission denied/i.test(msg)) return 'You don’t have permission to do that.'
   return msg
 }
@@ -173,6 +198,7 @@ export function StoreProvider({ children }) {
   const [contacts, setContacts] = useState([]) // Inbox: everyone you can message (share a workspace) + past chats
   const [events, setEvents] = useState([]) // Schedule: events you made or were invited to
   const [meetings, setMeetings] = useState([]) // Meetings: calls you started or were added to, newest first
+  const [billing, setBilling] = useState({ loaded: false, clients: [], invoices: [], profile: null }) // Clients: founders only
   const [loaded, setLoaded] = useState(false)
   const [toast, setToast] = useState(null)
   const uid = session?.user?.id
@@ -320,6 +346,31 @@ export function StoreProvider({ children }) {
     const off = onReturn(reload)
     return () => { clearTimeout(timer); off(); supabase.removeChannel(ch) }
   }, [uid, loadMeetings])
+
+  // Clients: clients, invoices and the business profile (founders only; row-level security returns nothing to others)
+  const isFounder = !!me?.isOwner
+  const loadBilling = useCallback(async () => {
+    if (!uid) return
+    const [clients, invoices, profile] = await Promise.all([
+      supabase.from('clients').select('*').order('name').limit(2000),
+      supabase.from('invoices').select('id, number, client_id, bill_to, bill_from, issue_date, due_date, currency, items, tax_percent, discount, notes, status, paid_at, subtotal, tax, total, created_by, created_at, updated_at').order('issue_date', { ascending: false }).order('number', { ascending: false }).limit(5000),
+      supabase.from('business_profile').select('*').eq('id', 1).maybeSingle(),
+    ].map((p) => p.then(must)))
+    setBilling({ loaded: true, clients: clients.map(toClient), invoices: invoices.map(toInvoice), profile: toProfile(profile) })
+  }, [uid])
+  useEffect(() => {
+    if (!uid || !isFounder) { setBilling({ loaded: false, clients: [], invoices: [], profile: null }); return }
+    loadBilling().catch(() => setBilling((b) => ({ ...b, loaded: true }))) // optional until migration 0022 is applied
+    let timer
+    const reload = () => { clearTimeout(timer); timer = setTimeout(() => loadBilling().catch(() => {}), 150) }
+    const ch = supabase.channel(`billing:${uid}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'clients' }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'invoices' }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'business_profile' }, reload)
+      .subscribe(catchUp(reload))
+    const off = onReturn(reload)
+    return () => { clearTimeout(timer); off(); supabase.removeChannel(ch) }
+  }, [uid, isFounder, loadBilling])
 
   // Inbox live updates
   useEffect(() => {
@@ -677,6 +728,91 @@ export function StoreProvider({ children }) {
         await loadMeetings()
         return true
 
+      /* ---------- Clients: clients, invoices, business profile ---------- */
+      case 'saveClient': {
+        const c = a.client
+        const row = { name: (c.name || '').trim(), company: c.company || '', email: c.email || '', phone: c.phone || '', address: c.address || '', gstin: c.gstin || '', notes: c.notes || '' }
+        const saved = c.id
+          ? must(await supabase.from('clients').update(row).eq('id', c.id).select('*').single())
+          : must(await supabase.from('clients').insert(row).select('*').single())
+        const client = toClient(saved)
+        setBilling((b) => ({ ...b, clients: [...b.clients.filter((x) => x.id !== client.id), client].sort((x, y) => x.name.localeCompare(y.name)) }))
+        return client
+      }
+
+      case 'deleteClient':
+        must(await supabase.from('clients').delete().eq('id', a.id))
+        setBilling((b) => ({ ...b, clients: b.clients.filter((x) => x.id !== a.id), invoices: b.invoices.map((i) => (i.clientId === a.id ? { ...i, clientId: null } : i)) }))
+        return true
+
+      case 'nextInvoiceNumber':
+        return must(await supabase.rpc('next_invoice_number'))
+
+      case 'saveInvoice': {
+        // a.invoice: the editor's draft. a.saveClient: also save "Bill to" as a new client.
+        const v = a.invoice
+        let clientId = v.clientId || null
+        if (!clientId && a.saveClient && v.billTo?.name?.trim()) {
+          const c = await perform({ type: 'saveClient', client: v.billTo })
+          clientId = c.id
+        }
+        const row = {
+          number: v.number.trim(), client_id: clientId, bill_to: v.billTo || {}, bill_from: v.billFrom || {},
+          issue_date: v.issueDate, due_date: v.dueDate || null, currency: v.currency || 'INR',
+          items: (v.items || []).filter((it) => it.description?.trim() || Number(it.unitPrice) > 0)
+            .map((it) => ({ description: (it.description || '').trim(), qty: Number(it.qty) || 0, unit_price: Number(it.unitPrice) || 0 })),
+          tax_percent: Number(v.taxPercent) || 0, discount: Number(v.discount) || 0, notes: v.notes || '', status: v.status || 'draft',
+        }
+        const saved = v.id
+          ? must(await supabase.from('invoices').update(row).eq('id', v.id).select('*').single())
+          : must(await supabase.from('invoices').insert(row).select('*').single())
+        const inv = toInvoice(saved)
+        setBilling((b) => ({ ...b, invoices: [inv, ...b.invoices.filter((x) => x.id !== inv.id)] }))
+        return inv
+      }
+
+      case 'setInvoiceStatus': {
+        setBilling((b) => ({ ...b, invoices: b.invoices.map((i) => (i.id === a.id ? { ...i, status: a.status, paidAt: a.status === 'paid' ? Date.now() : null } : i)) }))
+        try {
+          must(await supabase.from('invoices').update({ status: a.status }).eq('id', a.id))
+        } finally {
+          await loadBilling().catch(() => {})
+        }
+        return true
+      }
+
+      case 'deleteInvoice':
+        must(await supabase.from('invoices').delete().eq('id', a.id))
+        setBilling((b) => ({ ...b, invoices: b.invoices.filter((x) => x.id !== a.id) }))
+        return true
+
+      case 'saveProfile': {
+        const p = a.profile
+        const row = {
+          name: p.name || '', email: p.email || '', phone: p.phone || '', address: p.address || '', gstin: p.gstin || '',
+          logo: p.logo || null, stamp: p.stamp || null, signature: p.signature || null,
+          signature_name: p.signatureName || '', signature_title: p.signatureTitle || '',
+          currency: p.currency || 'INR', tax_percent: Number(p.taxPercent) || 0, invoice_prefix: (p.invoicePrefix || 'INV').trim(),
+          payment_info: p.paymentInfo || '', default_notes: p.defaultNotes || '',
+        }
+        const saved = must(await supabase.from('business_profile').update(row).eq('id', 1).select('*').single())
+        setBilling((b) => ({ ...b, profile: toProfile(saved) }))
+        return true
+      }
+
+      case 'aiInvoice': {
+        const { data, error } = await supabase.functions.invoke('ai-invoice', { body: { prompt: a.prompt } })
+        if (error) {
+          // the function answers with { error } for quota, key and wording problems
+          let msg = null
+          try { msg = (await error.context?.json?.())?.error } catch { /* ignore */ }
+          if (!msg && /Failed to send|fetch/i.test(error.message)) msg = 'The AI function isn’t reachable. Is it deployed?'
+          throw new Error(msg || error.message)
+        }
+        if (data?.error) throw new Error(data.error)
+        return data.draft
+      }
+
       case 'markDmRead': {
         const { data: n, error } = await supabase.rpc('mark_dm_read', { p_other: a.from, p_ws: a.wsId })
         if (error) return null // best-effort
@@ -705,7 +841,7 @@ export function StoreProvider({ children }) {
     }
   }
 
-  const state = { session, me, users, workspaces, activeWorkspaceId, team, loaded, dms, contacts, events, meetings }
+  const state = { session, me, users, workspaces, activeWorkspaceId, team, loaded, dms, contacts, events, meetings, billing }
   return (
     <Ctx.Provider value={{ state, dispatch, active, say: setToast, online }}>
       {children}

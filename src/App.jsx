@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { can, unreadDmsIn, unseenTotal, useStore, useWorkspace } from './store.jsx'
 import Login from './components/Login.jsx'
 import { Avatar, CAN_AUTOFOCUS, Modal } from './components/ui.jsx'
-import { IconArrowRight, IconBell, IconCalendar, IconLogOut, IconMenu, IconPlus, IconVideo, IconX } from './components/Icons.jsx'
+import { IconArrowRight, IconBell, IconCalendar, IconFileText, IconLogOut, IconMenu, IconPlus, IconUsers, IconVideo, IconX } from './components/Icons.jsx'
+import Clients from './components/Clients.jsx'
+import { statusOf } from './lib/invoice.js'
 import Schedule from './components/Schedule.jsx'
 import Meetings, { CallLayer } from './components/Meetings.jsx'
 import PushSettings from './components/PushSettings.jsx'
@@ -43,8 +45,11 @@ function Shell() {
   const [creating, setCreating] = useState(false)
   const [railOpen, setRailOpen] = useState(false)
   const [pushOpen, setPushOpen] = useState(false)
-  // left menu: the Schedule calendar, Meetings, or a workspace
+  // left menu: Clients (founders), the Schedule calendar, Meetings, or a workspace
   const [section, setSection] = useState(() => { try { return localStorage.getItem('hq:section') || 'workspace' } catch { return 'workspace' } })
+  const [billTab, setBillTab] = useState('overview')
+  const founder = !!state.me?.isOwner
+  const shown = section === 'clients' && !founder ? 'workspace' : section
   useEffect(() => { try { localStorage.setItem('hq:section', section) } catch { /* ignore */ } }, [section])
   // the call you're in (Meetings), and whether it's minimised to a small bar
   const [callId, setCallId] = useState(null)
@@ -72,6 +77,8 @@ function Shell() {
   const todayCount = state.events.filter((e) => e.start < dayStart.getTime() + 86400000 && e.end > dayStart.getTime()
     && (e.createdBy === state.me?.id || e.guests.some((g) => g.userId === state.me?.id && g.status !== 'no'))).length
   const liveCount = state.meetings.filter((m) => m.status === 'live').length
+  const overdueCount = state.billing.invoices.filter((i) => statusOf(i) === 'overdue').length
+  const openClients = (t) => { setSection('clients'); setBillTab(t); setRailOpen(false) }
 
   useEffect(() => setRailOpen(false), [state.activeWorkspaceId])
   // Escape closes the sidebar on small screens
@@ -98,14 +105,32 @@ function Shell() {
           <button className="rail-close" onClick={() => setRailOpen(false)} aria-label="Close sidebar" title="Close"><IconX size={18} /></button>
         </div>
 
+        {founder && (
+          <>
+            <div className="eyebrow">Clients</div>
+            <div className="ws-list rail-sched">
+              <button className={`ws-item ${shown === 'clients' && billTab !== 'clients' ? 'active' : ''}`} onClick={() => openClients('overview')}>
+                <span className="ws-mark"><IconFileText size={15} /></span>
+                <span className="name">Invoices</span>
+                {overdueCount > 0 && <span className="count rail-late" title="Unpaid invoices past their due date">{overdueCount} overdue</span>}
+              </button>
+              <button className={`ws-item ${shown === 'clients' && billTab === 'clients' ? 'active' : ''}`} onClick={() => openClients('clients')}>
+                <span className="ws-mark"><IconUsers size={15} /></span>
+                <span className="name">Client list</span>
+                {state.billing.clients.length > 0 && <span className="count">{state.billing.clients.length}</span>}
+              </button>
+            </div>
+          </>
+        )}
+
         <div className="eyebrow">Plan</div>
         <div className="ws-list rail-sched">
-          <button className={`ws-item ${section === 'schedule' ? 'active' : ''}`} onClick={() => { setSection('schedule'); setRailOpen(false) }}>
+          <button className={`ws-item ${shown === 'schedule' ? 'active' : ''}`} onClick={() => { setSection('schedule'); setRailOpen(false) }}>
             <span className="ws-mark"><IconCalendar size={15} /></span>
             <span className="name">Schedule</span>
             {todayCount > 0 && <span className="count" title="Events today">{todayCount} today</span>}
           </button>
-          <button className={`ws-item ${section === 'meetings' ? 'active' : ''}`} onClick={() => { setSection('meetings'); setRailOpen(false) }}>
+          <button className={`ws-item ${shown === 'meetings' ? 'active' : ''}`} onClick={() => { setSection('meetings'); setRailOpen(false) }}>
             <span className="ws-mark"><IconVideo size={15} /></span>
             <span className="name">Meetings</span>
             {liveCount > 0 && <span className="count live-dot rail-live" title="Calls happening now">{liveCount} live</span>}
@@ -117,7 +142,7 @@ function Shell() {
           {state.workspaces.map((w) => (
             <button
               key={w.id}
-              className={`ws-item ${section === 'workspace' && w.id === state.activeWorkspaceId ? 'active' : ''}`}
+              className={`ws-item ${shown === 'workspace' && w.id === state.activeWorkspaceId ? 'active' : ''}`}
               onClick={() => { dispatch({ type: 'selectWorkspace', id: w.id }); setSection('workspace'); setTab('overview'); setRailOpen(false) }}
             >
               <span className="ws-mark">{w.name[0]?.toUpperCase()}</span>
@@ -140,9 +165,11 @@ function Shell() {
       </aside>
 
       <main className="main">
-        {section === 'schedule' ? (
+        {shown === 'clients' ? (
+          <Clients openMenu={() => setRailOpen(true)} tab={billTab} setTab={setBillTab} />
+        ) : shown === 'schedule' ? (
           <Schedule openMenu={() => setRailOpen(true)} />
-        ) : section === 'meetings' ? (
+        ) : shown === 'meetings' ? (
           <Meetings openMenu={() => setRailOpen(true)} callId={callId} onJoin={joinMeeting} />
         ) : ws ? (
           <>

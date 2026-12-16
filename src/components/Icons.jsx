@@ -285,3 +285,75 @@ export function IconMinimize({ size = 16, className }) {
     </svg>
   )
 }
+
+/* Clients / invoices */
+export function IconFileText({ size = 16, className }) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+      <path d="M14 3v5h5M9 13h6M9 17h6M9 9h2" />
+    </svg>
+  )
+}
+
+export function IconSparkles({ size = 16, className }) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />
+      <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8zM5 2l.6 1.4L7 4l-1.4.6L5 6l-.6-1.4L3 4l1.4-.6z" />
+    </svg>
+  )
+}
+
+export function IconPrinter({ size = 16, className }) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M6 9V3h12v6" />
+      <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+      <path d="M6 14h12v7H6z" />
+    </svg>
+  )
+}
+
+export function IconCopy({ size = 16, className }) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="9" y="9" width="12" height="12" rx="2" />
+      <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" />
+    </svg>
+  )
+}
+
+export function IconTrash({ size = 16, className }) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6" />
+    </svg>
+  )
+}
+
+export function IconBuilding({ size = 16, className }) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M4 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16M16 9h3a1 1 0 0 1 1 1v11M2 21h20" />
+      <path d="M8 7h4M8 11h4M8 15h4" />
+    </svg>
+  )
+}
+
+export function IconEye({ size = 16, className }) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  )
+}
+
+export function IconArrowUp({ size = 14, className }) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M12 19V5M5 12l7-7 7 7" />
+    </svg>
+  )
+}
