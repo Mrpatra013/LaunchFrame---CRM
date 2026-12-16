@@ -116,19 +116,30 @@ async function askGemini(key: string, models: string[], prompt: string) {
         generationConfig: { responseMimeType: 'application/json', temperature: 0.2 },
       }),
     })
-    if (res.status === 429) return { error: 'The free Gemini limit is used up for now. Try again in a minute, or fill the invoice in by hand.', status: 429 }
-    if (res.status === 400 || res.status === 401 || res.status === 403) {
+    if (!res.ok) {
+      // Google's own reason, e.g. "API key not valid", "…has not been used in project…", "User location is not supported"
       const body = await res.text()
-      if (/API key|API_KEY|PERMISSION_DENIED|UNAUTHENTICATED/i.test(body)) return { error: 'The Gemini API key was refused. Check GEMINI_API_KEY in Supabase secrets.', status: 502 }
-      last = `${model}: ${res.status}`
-      continue
+      let why = ''
+      try { why = JSON.parse(body)?.error?.message || '' } catch { why = body }
+      why = why.replace(/\s+/g, ' ').trim().slice(0, 240)
+      console.error(`gemini ${model} ${res.status}: ${why}`)
+      if (/API key not valid|API_KEY_INVALID|API key expired/i.test(why)) return { error: 'Google says the Gemini API key isn’t valid. Make a new key in Google AI Studio and update GEMINI_API_KEY in Supabase secrets.', status: 502 }
+      if (/has not been used in project|is disabled|SERVICE_DISABLED/i.test(why)) return { error: 'The Gemini API is switched off for this key’s Google project. Create the key from aistudio.google.com/apikey (it switches the API on), then update GEMINI_API_KEY.', status: 502 }
+      if (/location is not supported/i.test(why)) return { error: 'Google doesn’t offer the Gemini API from this server’s region.', status: 502 }
+      if (res.status === 429) {
+        last = `${model}: limit reached`
+        continue // this model's free limit is used up: try the next one
+      }
+      last = `${model}: ${res.status}${why ? ` ${why}` : ''}`
+      continue // model retired or busy: try the next one
     }
-    if (!res.ok) { last = `${model}: ${res.status}`; continue } // model retired or busy: try the next one
     const data = await res.json()
     const text = (data?.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? '').join('')
     if (text.trim()) return { text, model }
+    console.error(`gemini ${model}: empty reply`, JSON.stringify(data).slice(0, 300))
     last = `${model}: empty reply`
   }
+  if (/limit reached/.test(last)) return { error: 'The free Gemini limit is used up for now. Try again in a minute, or fill the invoice in by hand.', status: 429 }
   return { error: `The AI couldn’t write an invoice right now (${last}). Try again.`, status: 502 }
 }
 
@@ -168,6 +179,7 @@ Deno.serve(async (req) => {
   try {
     return json({ draft: parseDraft(reply.text, (clients ?? []) as Client[], defaults), model: reply.model })
   } catch (e) {
+    console.error('could not read the AI reply', String(e), reply.text.slice(0, 300))
     return json({ error: e instanceof Error && !(e instanceof SyntaxError) ? e.message : 'The AI reply couldn’t be read. Try again.' }, 502)
   }
 })
