@@ -14,11 +14,6 @@ import InvoicePreview from './InvoicePreview.jsx'
  * The business profile opens in a side drawer. Phones get their own layout: swipeable cards,
  * folded filters, and the invoice detail as a bottom sheet. */
 
-const EXAMPLES = [
-  'Invoice Acme for 3 logo designs at ₹5,000 each, due in 15 days',
-  'Website redesign for Nova Labs, ₹85,000, plus hosting ₹12,000 a year, no tax',
-  'Monthly social media retainer for Bloom Café, ₹25,000, 18% GST',
-]
 const STATUSES = ['all', 'draft', 'unpaid', 'overdue', 'paid']
 
 const sum = (list) => list.reduce((n, i) => n + i.total, 0)
@@ -80,7 +75,6 @@ export default function Clients({ openMenu, tab, setTab }) {
     const dueSoon = mine.filter((i) => i.status === 'unpaid' && i.dueDate && i.dueDate >= today && i.dueDate <= soon)
     const months = monthKeys(today)
     const paid = mine.filter((i) => i.status === 'paid' && i.paidAt)
-    const paidDays = paid.map((i) => Math.max(0, daysFrom(i.issueDate, isoDay(i.paidAt))))
     const byClient = new Map()
     mine.forEach((i) => {
       const key = i.clientId || `n:${i.billTo?.name}`
@@ -92,8 +86,6 @@ export default function Clients({ openMenu, tab, setTab }) {
       overdue: sum(overdue), overdueList: overdue,
       dueSoon: sum(dueSoon), dueSoonCount: dueSoon.length,
       months, billed: months.map((m) => sum(mine.filter((i) => i.issueDate.startsWith(m)))),
-      collected: months.map((m) => sum(paid.filter((i) => isoDay(i.paidAt).startsWith(m)))),
-      avgDays: paidDays.length ? Math.round(paidDays.reduce((a, b) => a + b, 0) / paidDays.length) : null, paidCount: paid.length,
       collectedMonth: sum(paid.filter((i) => isoDay(i.paidAt).startsWith(today.slice(0, 7)))),
       outstanding: sum(mine.filter((i) => i.status === 'unpaid')),
       top: [...byClient.values()].sort((a, b) => b.total - a.total).slice(0, 3),
@@ -202,12 +194,6 @@ export default function Clients({ openMenu, tab, setTab }) {
                 <Bars values={k.billed} labels={k.months.map(monthLabel)} cur={cur} />
               </article>
 
-              <article className="bd-kpi">
-                <div className="bd-kpi-top"><span>Average time to get paid</span><i className="bd-ico"><IconClock size={15} /></i></div>
-                <b className="bd-big">{k.avgDays === null ? '—' : k.avgDays}<span className="bd-unit">{k.avgDays === null ? '' : k.avgDays === 1 ? ' day' : ' days'}</span></b>
-                <small className="muted">{k.paidCount ? `Across ${k.paidCount} paid invoice${k.paidCount === 1 ? '' : 's'} · collected ↓` : 'Shows once invoices are paid'}</small>
-                <Line values={k.collected} labels={k.months.map(monthLabel)} cur={cur} />
-              </article>
 
               <article className="bd-kpi bd-kpi-blue">
                 <div className="bd-kpi-top"><span>Collected this month</span><button className="bd-ico light" onClick={() => setF({ q: '', client: '', status: 'paid', from: '', to: '' })} title="Show paid invoices" aria-label="Show paid invoices"><IconArrowUpRight size={15} /></button></div>
@@ -309,24 +295,6 @@ function Bars({ values, labels, cur }) {
           <em>{labels[i]}</em>
         </div>
       ))}
-    </div>
-  )
-}
-
-function Line({ values, labels, cur }) {
-  const W = 200, H = 64, max = Math.max(...values, 1)
-  const pts = values.map((v, i) => [(i / (values.length - 1)) * W, H - 6 - (v / max) * (H - 14)])
-  const d = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
-  return (
-    <div className="bd-line" role="img" aria-label={`Collected per month: ${values.map((v, i) => `${labels[i]} ${money(v, cur, { whole: true })}`).join(', ')}`}>
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
-        <path d={`${d} L${W},${H} L0,${H} Z`} className="area" />
-        <path d={d} className="stroke" vectorEffect="non-scaling-stroke" />
-      </svg>
-      <div className="bd-line-dots">
-        {pts.map(([x, y], i) => <span key={i} style={{ left: `${(x / W) * 100}%`, top: `${(y / H) * 100}%` }} title={`${labels[i]}: ${money(values[i], cur, { whole: true })}`} />)}
-      </div>
-      <div className="bd-line-x">{labels.map((l, i) => <em key={i}>{l}</em>)}</div>
     </div>
   )
 }
@@ -480,11 +448,6 @@ function AiBox({ onDraft, compact = false }) {
           {busy ? <><span className="ai-spin" />Writing…</> : <><IconSparkles size={15} />Generate</>}
         </button>
       </div>
-      {!compact && (
-        <div className="ai-examples">
-          {EXAMPLES.map((x) => <button type="button" key={x} onClick={() => setText(x)}>{x}</button>)}
-        </div>
-      )}
     </form>
   )
 }

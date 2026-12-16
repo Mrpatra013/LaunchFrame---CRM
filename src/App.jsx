@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { can, unreadDmsIn, unseenTotal, useStore, useWorkspace } from './store.jsx'
 import Login from './components/Login.jsx'
 import { Avatar, CAN_AUTOFOCUS, Modal } from './components/ui.jsx'
-import { IconArrowRight, IconBell, IconCalendar, IconFileText, IconLogOut, IconMenu, IconPlus, IconUsers, IconVideo, IconX } from './components/Icons.jsx'
+import { IconArrowRight, IconBell, IconCalendar, IconFileText, IconLogOut, IconMenu, IconPlus, IconVideo, IconX } from './components/Icons.jsx'
 import Clients from './components/Clients.jsx'
 import { statusOf } from './lib/invoice.js'
 import Schedule from './components/Schedule.jsx'
@@ -109,15 +109,10 @@ function Shell() {
           <>
             <div className="eyebrow">Clients</div>
             <div className="ws-list rail-sched">
-              <button className={`ws-item ${shown === 'clients' && billTab !== 'clients' ? 'active' : ''}`} onClick={() => openClients('overview')}>
+              <button className={`ws-item ${shown === 'clients' ? 'active' : ''}`} onClick={() => openClients('overview')}>
                 <span className="ws-mark"><IconFileText size={15} /></span>
                 <span className="name">Invoices</span>
                 {overdueCount > 0 && <span className="count rail-late" title="Unpaid invoices past their due date">{overdueCount} overdue</span>}
-              </button>
-              <button className={`ws-item ${shown === 'clients' && billTab === 'clients' ? 'active' : ''}`} onClick={() => openClients('clients')}>
-                <span className="ws-mark"><IconUsers size={15} /></span>
-                <span className="name">Client list</span>
-                {state.billing.clients.length > 0 && <span className="count">{state.billing.clients.length}</span>}
               </button>
             </div>
           </>
