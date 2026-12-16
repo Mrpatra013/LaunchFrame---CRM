@@ -32,6 +32,18 @@ export default function InvoicePreview({ invoice, onClose, onEdit }) {
   )
 }
 
+// Every row has the same five cells, so hiding No. and Rate on phones keeps the columns lined up.
+function SumRow({ label, value }) {
+  return (
+    <tr className="sum">
+      <td className="n" />
+      <td colSpan={2}><span className="ph">{label}</span></td>
+      <td className="rt">{label}</td>
+      <td className="r">{value}</td>
+    </tr>
+  )
+}
+
 export function InvoiceSheet({ invoice: v }) {
   const f = v.billFrom || {}
   const to = v.billTo || {}
@@ -39,88 +51,101 @@ export function InvoiceSheet({ invoice: v }) {
   const st = v.id ? statusOf(v) : v.status || 'draft'
   const cur = v.currency || 'INR'
   const items = (v.items || []).filter((it) => it.description?.trim() || Number(it.unitPrice) > 0)
+  const due = st === 'paid' ? 0 : t.total
   return (
     <article className="inv-sheet" aria-label={`Invoice ${v.number}`}>
-      <header className="inv-band">
-        <div className="inv-band-l">
-          {f.logo ? <img className="inv-logo" src={f.logo} alt="" /> : <div className="inv-logo-text">{f.name || 'Your business'}</div>}
-        </div>
-        <div className="inv-band-r">
+      <div className="inv-deco top" aria-hidden="true" />
+      <div className="inv-deco bottom" aria-hidden="true" />
+
+      <header className="inv-top">
+        <div className="inv-brand">
+          {f.logo && <img className="inv-logo" src={f.logo} alt="" />}
           <h1>Invoice</h1>
-          <div className="inv-no">{v.number || '—'}</div>
-          {st !== 'unpaid' && <span className={`inv-stamp ${st}`}>{STATUS_LABEL[st]}</span>}
+          <div className="inv-biz">{f.name || 'Your business'}</div>
+          <ul className="inv-contact">
+            {f.phone && <li><i>Tel</i>{f.phone}</li>}
+            {f.email && <li><i>Mail</i>{f.email}</li>}
+            {f.address && <li><i>Addr</i><span>{f.address}</span></li>}
+            {f.gstin && <li><i>GST</i>{f.gstin}</li>}
+          </ul>
+          <div className="inv-meta">
+            <span><i>No.</i>{v.number || '—'}</span>
+            <span><i>Issued</i>{fmtDay(v.issueDate)}</span>
+            {st !== 'unpaid' && <b className={`inv-stamp ${st}`}>{STATUS_LABEL[st]}</b>}
+          </div>
+        </div>
+
+        <div className="inv-card">
+          <div className="inv-card-in">
+            <span className="inv-star" aria-hidden="true">✦</span>
+            <div className="inv-card-row">
+              <label>Billing to :</label>
+              <div className="inv-card-name">{to.name || '—'}</div>
+              {to.company && to.company !== to.name && <div className="inv-card-sub">{to.company}</div>}
+              {to.address && <div className="inv-card-sub">{to.address}</div>}
+              {(to.email || to.phone) && <div className="inv-card-sub">{[to.email, to.phone].filter(Boolean).join(' · ')}</div>}
+              {to.gstin && <div className="inv-card-sub mono">GSTIN {to.gstin}</div>}
+            </div>
+            <div className="inv-card-row amt">
+              <label>Amount :</label>
+              <div className="inv-amt">{money(due, cur)}</div>
+            </div>
+            <div className="inv-card-row">
+              <label>Due date :</label>
+              <div className="inv-card-due">{v.dueDate ? fmtDay(v.dueDate, { day: 'numeric', month: 'long', year: 'numeric' }) : 'On receipt'}</div>
+            </div>
+          </div>
         </div>
       </header>
 
-      <section className="inv-parties">
-        <div>
-          <div className="inv-label">From</div>
-          <b>{f.name || '—'}</b>
-          {f.address && <p>{f.address}</p>}
-          {(f.email || f.phone) && <p>{[f.email, f.phone].filter(Boolean).join(' · ')}</p>}
-          {f.gstin && <p className="mono">GSTIN {f.gstin}</p>}
-        </div>
-        <div>
-          <div className="inv-label">Bill to</div>
-          <b>{to.name || '—'}</b>
-          {to.company && to.company !== to.name && <p>{to.company}</p>}
-          {to.address && <p>{to.address}</p>}
-          {(to.email || to.phone) && <p>{[to.email, to.phone].filter(Boolean).join(' · ')}</p>}
-          {to.gstin && <p className="mono">GSTIN {to.gstin}</p>}
-        </div>
-        <dl className="inv-dates">
-          <div><dt>Issued</dt><dd>{fmtDay(v.issueDate)}</dd></div>
-          <div><dt>Due</dt><dd>{v.dueDate ? fmtDay(v.dueDate) : 'On receipt'}</dd></div>
-          <div className="inv-due-amt"><dt>Amount due</dt><dd>{money(st === 'paid' ? 0 : t.total, cur)}</dd></div>
-        </dl>
-      </section>
-
       <table className="inv-items">
         <thead>
-          <tr><th className="n">#</th><th>Description</th><th className="r">Qty</th><th className="r">Rate</th><th className="r">Amount</th></tr>
+          <tr><th className="n">No.</th><th className="d">Item description</th><th className="c">Qty</th><th className="r rt">Rate</th><th className="r">Price</th></tr>
         </thead>
         <tbody>
           {items.length ? items.map((it, i) => (
             <tr key={it.key || i}>
-              <td className="n">{String(i + 1).padStart(2, '0')}</td>
+              <td className="n">{i + 1}</td>
               <td className="d">{it.description || '—'}</td>
-              <td className="r">{Number(it.qty) || 0}</td>
-              <td className="r">{money(it.unitPrice, cur)}</td>
-              <td className="r b">{money((Number(it.qty) || 0) * (Number(it.unitPrice) || 0), cur)}</td>
+              <td className="c">{Number(it.qty) || 0}</td>
+              <td className="r rt">{money(it.unitPrice, cur)}</td>
+              <td className="r">{money((Number(it.qty) || 0) * (Number(it.unitPrice) || 0), cur)}</td>
             </tr>
-          )) : <tr><td colSpan={5} className="inv-noitems">No line items yet</td></tr>}
+          )) : <tr><td className="n" /><td colSpan={2} className="inv-noitems">No line items yet</td><td className="rt" /><td /></tr>}
+          {(t.discount > 0 || t.tax > 0) && (
+            <>
+              <SumRow label="Subtotal" value={money(t.subtotal, cur)} />
+              {t.discount > 0 && <SumRow label="Discount" value={`− ${money(t.discount, cur)}`} />}
+              <SumRow label={`Tax${Number(v.taxPercent) ? ` (${Number(v.taxPercent)}%)` : ''}`} value={money(t.tax, cur)} />
+            </>
+          )}
         </tbody>
+        <tfoot>
+          <tr><td className="n" /><td colSpan={2}>Total</td><td className="rt" /><td className="r">{money(t.total, cur)}</td></tr>
+        </tfoot>
       </table>
 
       <section className="inv-bottom">
         <div className="inv-notes">
-          {f.paymentInfo && <><div className="inv-label">Payment details</div><p>{f.paymentInfo}</p></>}
-          {v.notes && <><div className="inv-label">Notes</div><p>{v.notes}</p></>}
+          {f.paymentInfo && <><h3>Payment information</h3><p>{f.paymentInfo}</p></>}
+          {v.notes && <><h3>Notes</h3><p>{v.notes}</p></>}
         </div>
-        <dl className="inv-totals">
-          <div><dt>Subtotal</dt><dd>{money(t.subtotal, cur)}</dd></div>
-          {t.discount > 0 && <div><dt>Discount</dt><dd>− {money(t.discount, cur)}</dd></div>}
-          <div><dt>Tax{Number(v.taxPercent) ? ` (${Number(v.taxPercent)}%)` : ''}</dt><dd>{money(t.tax, cur)}</dd></div>
-          <div className="grand"><dt>Total</dt><dd>{money(t.total, cur)}</dd></div>
-        </dl>
+        <div className="inv-thanks">
+          <div className="inv-ty">Thank you!</div>
+          <div className="inv-ty-sub">for working with {f.name || 'us'}</div>
+          {(f.stamp || f.signature || f.signatureName) && (
+            <div className="inv-sign">
+              {f.stamp && <img className="inv-stampimg" src={f.stamp} alt="" />}
+              <div className="inv-sig">
+                {f.signature && <img src={f.signature} alt="" />}
+                <div className="inv-sig-line" />
+                {f.signatureName && <b>{f.signatureName}</b>}
+                {f.signatureTitle && <span>{f.signatureTitle}</span>}
+              </div>
+            </div>
+          )}
+        </div>
       </section>
-
-      {(f.stamp || f.signature || f.signatureName) && (
-        <section className="inv-sign">
-          {f.stamp && <img className="inv-stampimg" src={f.stamp} alt="" />}
-          <div className="inv-sig">
-            {f.signature && <img src={f.signature} alt="" />}
-            <div className="inv-sig-line" />
-            {f.signatureName && <b>{f.signatureName}</b>}
-            {f.signatureTitle && <span>{f.signatureTitle}</span>}
-          </div>
-        </section>
-      )}
-
-      <footer className="inv-foot">
-        <span>Thank you for your business.</span>
-        <span className="mono">{v.number}</span>
-      </footer>
     </article>
   )
 }

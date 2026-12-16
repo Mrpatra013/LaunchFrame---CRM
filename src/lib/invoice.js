@@ -62,18 +62,20 @@ export async function shrinkImage(file, max = 600) {
   const url = URL.createObjectURL(file)
   try {
     const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('That image couldn’t be read.')); i.src = url })
-    const s = Math.min(1, max / Math.max(img.width, img.height))
-    const c = document.createElement('canvas')
-    c.width = Math.max(1, Math.round(img.width * s)); c.height = Math.max(1, Math.round(img.height * s))
-    const ctx = c.getContext('2d')
-    ctx.drawImage(img, 0, 0, c.width, c.height)
-    let out = c.toDataURL('image/png') // keeps transparency (stamps, signatures)
-    if (out.length > 390000) {
-      ctx.globalCompositeOperation = 'destination-over'; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height)
-      out = c.toDataURL('image/jpeg', 0.85)
+    // Always keep transparency (background-removed logos, stamps, signatures): PNG, else WebP, else smaller.
+    let size = max
+    for (let tries = 0; tries < 6; tries++) {
+      const s = Math.min(1, size / Math.max(img.width, img.height))
+      const c = document.createElement('canvas')
+      c.width = Math.max(1, Math.round(img.width * s)); c.height = Math.max(1, Math.round(img.height * s))
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
+      const png = c.toDataURL('image/png')
+      if (png.length <= 390000) return png
+      const webp = c.toDataURL('image/webp', 0.9)
+      if (webp.startsWith('data:image/webp') && webp.length <= 390000) return webp
+      size = Math.round(size * 0.75)
     }
-    if (out.length > 390000) throw new Error('That image is too big. Try a smaller one.')
-    return out
+    throw new Error('That image is too big. Try a smaller one.')
   } finally {
     URL.revokeObjectURL(url)
   }
