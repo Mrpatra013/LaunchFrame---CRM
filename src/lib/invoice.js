@@ -43,12 +43,16 @@ export const fmtDay = (iso, opts = { day: 'numeric', month: 'short', year: 'nume
 export const statusOf = (inv, today = isoDay()) =>
   (inv.status === 'unpaid' && inv.dueDate && inv.dueDate < today ? 'overdue' : inv.status)
 
-/** The "from" block saved on each invoice, so old invoices never change when the profile does. */
+/** The "from" block saved on each invoice once it is issued, so sent invoices never change when the profile does. */
 export const fromProfile = (p) => ({
   name: p?.name || '', email: p?.email || '', phone: p?.phone || '', address: p?.address || '', gstin: p?.gstin || '',
   logo: p?.logo || null, stamp: p?.stamp || null, signature: p?.signature || null,
   signatureName: p?.signatureName || '', signatureTitle: p?.signatureTitle || '', paymentInfo: p?.paymentInfo || '',
 })
+
+/** Drafts always show the current business profile (logo, stamp, details); issuing an invoice locks it in. */
+export const withLiveFrom = (inv, profile) =>
+  (inv && inv.status === 'draft' && profile ? { ...inv, billFrom: fromProfile(profile) } : inv)
 
 export const blankBillTo = () => ({ name: '', company: '', email: '', phone: '', address: '', gstin: '' })
 export const billToOf = (c) => ({ name: c?.name || '', company: c?.company || '', email: c?.email || '', phone: c?.phone || '', address: c?.address || '', gstin: c?.gstin || '' })

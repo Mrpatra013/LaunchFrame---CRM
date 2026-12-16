@@ -1,13 +1,16 @@
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
-import { STATUS_LABEL, fmtDay, money, statusOf, totals } from '../lib/invoice.js'
+import { useStore } from '../store.jsx'
+import { STATUS_LABEL, fmtDay, money, statusOf, totals, withLiveFrom } from '../lib/invoice.js'
 import { IconPencil, IconPrinter, IconX } from './Icons.jsx'
 
 /* Clients: the invoice as the client sees it, on an A4 sheet in the CRM's blue/cream look.
  * "Download PDF" opens the browser's print dialog (choose "Save as PDF"); the print stylesheet
  * hides the app so only the sheet is printed. Rendered into <body> so nothing in the app clips it. */
 
-export default function InvoicePreview({ invoice, onClose, onEdit }) {
+export default function InvoicePreview({ invoice: given, onClose, onEdit }) {
+  const { state } = useStore()
+  const invoice = withLiveFrom(given, state.billing?.profile) // drafts follow the business profile live
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose()
     window.addEventListener('keydown', onKey)
@@ -79,7 +82,7 @@ export function InvoiceSheet({ invoice: v }) {
           <div className="inv-card-in">
             <span className="inv-star" aria-hidden="true">✦</span>
             <div className="inv-card-row">
-              <label>Billing to :</label>
+              <label>Billing to</label>
               <div className="inv-card-name">{to.name || '—'}</div>
               {to.company && to.company !== to.name && <div className="inv-card-sub">{to.company}</div>}
               {to.address && <div className="inv-card-sub">{to.address}</div>}
@@ -87,11 +90,11 @@ export function InvoiceSheet({ invoice: v }) {
               {to.gstin && <div className="inv-card-sub mono">GSTIN {to.gstin}</div>}
             </div>
             <div className="inv-card-row amt">
-              <label>Amount :</label>
+              <label>Amount due</label>
               <div className="inv-amt">{money(due, cur)}</div>
             </div>
             <div className="inv-card-row">
-              <label>Due date :</label>
+              <label>Due date</label>
               <div className="inv-card-due">{v.dueDate ? fmtDay(v.dueDate, { day: 'numeric', month: 'long', year: 'numeric' }) : 'On receipt'}</div>
             </div>
           </div>
@@ -127,8 +130,8 @@ export function InvoiceSheet({ invoice: v }) {
 
       <section className="inv-bottom">
         <div className="inv-notes">
-          {f.paymentInfo && <><h3>Payment information</h3><p>{f.paymentInfo}</p></>}
-          {v.notes && <><h3>Notes</h3><p>{v.notes}</p></>}
+          {f.paymentInfo && <div><h3>Payment information</h3><p>{f.paymentInfo}</p></div>}
+          {v.notes && <div><h3>Notes</h3><p>{v.notes}</p></div>}
         </div>
         <div className="inv-thanks">
           <div className="inv-ty">Thank you!</div>

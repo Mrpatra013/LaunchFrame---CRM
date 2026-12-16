@@ -33,6 +33,8 @@ export default function InvoiceEditor({ start, onClose, onSaved }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const isNew = !v.id
+  const isDraft = isNew || v.status === 'draft'
+  const from = isDraft ? fromProfile(profile) : v.billFrom // drafts use the business profile as it is right now
 
   // a fresh number for new invoices
   useEffect(() => {
@@ -67,7 +69,9 @@ export default function InvoiceEditor({ start, onClose, onSaved }) {
     if (v.dueDate && v.dueDate < v.issueDate) return setErr('The due date can’t be before the issue date.')
     if (v.items.some((it) => Number(it.qty) < 0 || Number(it.unitPrice) < 0)) return setErr('Quantities and prices can’t be negative.')
     setBusy(true)
-    const saved = await dispatch({ type: 'saveInvoice', invoice: { ...v, status }, saveClient: !v.clientId && saveClient })
+    // a draft (or a draft being issued) takes the business profile as it is now; issued invoices keep their own copy
+    const invoice = { ...v, status, billFrom: isDraft ? fromProfile(profile) : v.billFrom }
+    const saved = await dispatch({ type: 'saveInvoice', invoice, saveClient: !v.clientId && saveClient })
     setBusy(false)
     if (saved) onSaved(saved, isNew)
   }
@@ -166,11 +170,16 @@ export default function InvoiceEditor({ start, onClose, onSaved }) {
           </section>
 
           <section className="card inv-ed-card">
-            <button type="button" className="inv-from-toggle" onClick={() => setShowFrom((s) => !s)} aria-expanded={showFrom}>
-              <span><span className="eyebrow">From</span><b>{v.billFrom.name || 'Your business'}</b></span>
-              <span className="link">{showFrom ? 'Done' : 'Change'}</span>
+            <button type="button" className="inv-from-toggle" onClick={() => !isDraft && setShowFrom((s) => !s)} aria-expanded={showFrom} disabled={isDraft}>
+              <span><span className="eyebrow">From</span><b>{from.name || 'Your business'}</b></span>
+              {!isDraft && <span className="link">{showFrom ? 'Done' : 'Change'}</span>}
             </button>
-            {showFrom && (
+            {isDraft && (
+              <p className="muted inv-hint">
+                {profile?.name ? 'Uses your Business profile. Changes there (logo, stamp, details) show on this draft straight away, and are locked in when you issue it.' : 'Set up your Business profile (Clients → Business profile) to add your name, logo, stamp and signature.'}
+              </p>
+            )}
+            {!isDraft && showFrom && (
               <>
                 <div className="field"><label>Business name</label><input className="input" maxLength={200} value={v.billFrom.name} onChange={(e) => setFrom({ name: e.target.value })} /></div>
                 <div className="field"><label>Email</label><input className="input" maxLength={200} value={v.billFrom.email} onChange={(e) => setFrom({ email: e.target.value })} /></div>
@@ -178,7 +187,7 @@ export default function InvoiceEditor({ start, onClose, onSaved }) {
                 <div className="field"><label>Address</label><textarea className="textarea inv-addr" maxLength={1000} value={v.billFrom.address} onChange={(e) => setFrom({ address: e.target.value })} /></div>
                 <div className="field"><label>GSTIN</label><input className="input mono" maxLength={30} value={v.billFrom.gstin} onChange={(e) => setFrom({ gstin: e.target.value.toUpperCase() })} /></div>
                 <div className="field"><label>Payment details</label><textarea className="textarea inv-addr" maxLength={2000} value={v.billFrom.paymentInfo} onChange={(e) => setFrom({ paymentInfo: e.target.value })} placeholder="Bank / UPI" /></div>
-                <p className="muted inv-hint">Changes here apply to this invoice only. Logo, stamp and signature come from the business profile{profile ? '' : ' (not set up yet)'}.</p>
+                <p className="muted inv-hint">This invoice is issued, so changes here apply to it only. Your Business profile doesn’t change it any more.</p>
               </>
             )}
           </section>
@@ -198,7 +207,7 @@ export default function InvoiceEditor({ start, onClose, onSaved }) {
         </aside>
       </div>
 
-      {preview && <InvoicePreview invoice={v} onClose={() => setPreview(false)} />}
+      {preview && <InvoicePreview invoice={isDraft ? { ...v, status: 'draft' } : v} onClose={() => setPreview(false)} />}
     </>
   )
 }
