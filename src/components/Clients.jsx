@@ -68,8 +68,21 @@ export default function Clients({ openMenu, tab, setTab }) {
   const today = isoDay()
   const cur = billing.profile?.currency || 'INR'
 
+  // Linked invoices show the client's current details, so renaming a client shows up here at once.
+  // `who` is for display; drafts also take the new details (issued invoices keep what was printed).
+  const invoices = useMemo(() => {
+    const byId = new Map(billing.clients.map((c) => [c.id, c]))
+    return billing.invoices.map((i) => {
+      const c = i.clientId && byId.get(i.clientId)
+      if (!c) return { ...i, who: i.billTo || {} }
+      const fresh = Object.fromEntries(Object.entries(billToOf(c)).filter(([, v]) => v))
+      const who = { ...i.billTo, ...fresh }
+      return i.status === 'draft' ? { ...i, who, billTo: who } : { ...i, who }
+    })
+  }, [billing.invoices, billing.clients])
+
   const k = useMemo(() => {
-    const mine = billing.invoices.filter((i) => i.currency === cur && i.status !== 'draft')
+    const mine = invoices.filter((i) => i.currency === cur && i.status !== 'draft')
     const overdue = mine.filter((i) => statusOf(i, today) === 'overdue').sort((a, b) => a.dueDate.localeCompare(b.dueDate))
     const soon = addDays(today, 30)
     const dueSoon = mine.filter((i) => i.status === 'unpaid' && i.dueDate && i.dueDate >= today && i.dueDate <= soon)
@@ -77,8 +90,8 @@ export default function Clients({ openMenu, tab, setTab }) {
     const paid = mine.filter((i) => i.status === 'paid' && i.paidAt)
     const byClient = new Map()
     mine.forEach((i) => {
-      const key = i.clientId || `n:${i.billTo?.name}`
-      const x = byClient.get(key) || { name: i.billTo?.name || '—', total: 0 }
+      const key = i.clientId || `n:${i.who.name}`
+      const x = byClient.get(key) || { name: i.who.name || '—', total: 0 }
       x.total += i.total
       byClient.set(key, x)
     })
@@ -89,27 +102,27 @@ export default function Clients({ openMenu, tab, setTab }) {
       collectedMonth: sum(paid.filter((i) => isoDay(i.paidAt).startsWith(today.slice(0, 7)))),
       outstanding: sum(mine.filter((i) => i.status === 'unpaid')),
       top: [...byClient.values()].sort((a, b) => b.total - a.total).slice(0, 3),
-      other: billing.invoices.some((i) => i.currency !== cur),
+      other: invoices.some((i) => i.currency !== cur),
     }
-  }, [billing.invoices, cur, today])
+  }, [invoices, cur, today])
 
   const counts = useMemo(() => {
-    const n = { all: billing.invoices.length, draft: 0, unpaid: 0, overdue: 0, paid: 0 }
-    billing.invoices.forEach((i) => { n[statusOf(i, today)] += 1 })
+    const n = { all: invoices.length, draft: 0, unpaid: 0, overdue: 0, paid: 0 }
+    invoices.forEach((i) => { n[statusOf(i, today)] += 1 })
     return n
-  }, [billing.invoices, today])
+  }, [invoices, today])
 
   const list = useMemo(() => {
     const needle = f.q.trim().toLowerCase()
     const order = { overdue: 0, unpaid: 1, draft: 2, paid: 3 }
-    return billing.invoices
+    return invoices
       .filter((i) => (!f.client || i.clientId === f.client)
         && (f.status === 'all' || statusOf(i, today) === f.status)
         && (!f.from || i.issueDate >= f.from) && (!f.to || i.issueDate <= f.to)
-        && (!needle || [i.number, i.billTo?.name, i.billTo?.company, i.billTo?.email].some((x) => x?.toLowerCase().includes(needle))))
+        && (!needle || [i.number, i.who.name, i.who.company, i.who.email].some((x) => x?.toLowerCase().includes(needle))))
       .sort((a, b) => (f.status === 'all' ? order[statusOf(a, today)] - order[statusOf(b, today)] : 0)
         || (a.dueDate || '9999').localeCompare(b.dueDate || '9999') || b.issueDate.localeCompare(a.issueDate))
-  }, [billing.invoices, f, today])
+  }, [invoices, f, today])
   const activeFilters = [f.q, f.client, f.status !== 'all', f.from, f.to].filter(Boolean).length
   const current = list.find((i) => i.id === selected) || list[0] || null
 
@@ -117,10 +130,10 @@ export default function Clients({ openMenu, tab, setTab }) {
   const create = (seed) => open(newInvoice(billing.profile, seed))
   const duplicate = (inv) => {
     const gap = inv.dueDate ? daysFrom(inv.issueDate, inv.dueDate) : null
-    create({ clientId: inv.clientId, billTo: { ...inv.billTo }, items: inv.items.map((x) => ({ ...x })), taxPercent: inv.taxPercent, discount: inv.discount, notes: inv.notes, currency: inv.currency, dueDate: gap === null ? null : addDays(isoDay(), gap) })
+    create({ clientId: inv.clientId, billTo: { ...inv.who }, items: inv.items.map((x) => ({ ...x })), taxPercent: inv.taxPercent, discount: inv.discount, notes: inv.notes, currency: inv.currency, dueDate: gap === null ? null : addDays(isoDay(), gap) })
   }
   const remove = async (inv) => {
-    if (await ask({ title: 'Delete invoice?', message: `${inv.number} for ${inv.billTo?.name || 'this client'} will be deleted for good.`, confirmLabel: 'Delete' })) {
+    if (await ask({ title: 'Delete invoice?', message: `${inv.number} for ${inv.who.name || 'this client'} will be deleted for good.`, confirmLabel: 'Delete' })) {
       if (await dispatch({ type: 'deleteInvoice', id: inv.id })) { setViewing((x) => (x === inv.id ? null : x)); setSheet(false) }
     }
   }
@@ -143,7 +156,7 @@ export default function Clients({ openMenu, tab, setTab }) {
     )
   }
 
-  const viewed = viewing && billing.invoices.find((i) => i.id === viewing)
+  const viewed = viewing && invoices.find((i) => i.id === viewing)
 
   return (
     <>
@@ -181,7 +194,7 @@ export default function Clients({ openMenu, tab, setTab }) {
                 <small className={k.overdueList.length ? 'late' : 'muted'}>{k.overdueList.length ? `${k.overdueList.length} invoice${k.overdueList.length === 1 ? '' : 's'} past due` : 'Nothing overdue'}</small>
                 <ul className="bd-late">
                   {k.overdueList.slice(0, 3).map((i) => (
-                    <li key={i.id}><button onClick={() => pick(i)}><span className="bd-av sm">{initials(i.billTo?.name)}</span><span className="grow">{i.billTo?.name || '—'}</span><em>{-daysFrom(today, i.dueDate)}d</em></button></li>
+                    <li key={i.id}><button onClick={() => pick(i)}><span className="bd-av sm">{initials(i.who.name)}</span><span className="grow">{i.who.name || '—'}</span><em>{-daysFrom(today, i.dueDate)}d</em></button></li>
                   ))}
                   {!k.overdueList.length && <li className="bd-calm">All clients are paid up or not yet due.</li>}
                 </ul>
@@ -227,10 +240,10 @@ export default function Clients({ openMenu, tab, setTab }) {
                       return (
                         <li key={i.id}>
                           <button className={`bd-row ${current?.id === i.id ? 'on' : ''}`} onClick={() => pick(i)}>
-                            <span className="bd-av">{initials(i.billTo?.name)}</span>
+                            <span className="bd-av">{initials(i.who.name)}</span>
                             <span className="bd-row-main">
                               <b># {i.number}</b>
-                              <small>{i.billTo?.name || '—'} · <span className={s === 'overdue' ? 'late' : ''}>{dueText(i, today)}</span></small>
+                              <small>{i.who.name || '—'} · <span className={s === 'overdue' ? 'late' : ''}>{dueText(i, today)}</span></small>
                             </span>
                             <span className={`bd-pill ${s}`}>{STATUS_LABEL[s]}</span>
                             <span className="bd-row-amt">{money(i.total, i.currency, { whole: true })}</span>
@@ -242,9 +255,9 @@ export default function Clients({ openMenu, tab, setTab }) {
                 ) : (
                   <div className="bd-empty">
                     <IconFileText size={22} />
-                    <b>{billing.invoices.length ? 'Nothing matches' : 'No invoices yet'}</b>
-                    <p>{billing.invoices.length ? 'Try other filters.' : 'Describe one in the AI box above, or create one by hand.'}</p>
-                    {!billing.invoices.length && <button className="btn cream sm" onClick={() => create()}><IconPlus size={14} />Create invoice</button>}
+                    <b>{invoices.length ? 'Nothing matches' : 'No invoices yet'}</b>
+                    <p>{invoices.length ? 'Try other filters.' : 'Describe one in the AI box above, or create one by hand.'}</p>
+                    {!invoices.length && <button className="btn cream sm" onClick={() => create()}><IconPlus size={14} />Create invoice</button>}
                   </div>
                 )}
               </div>
@@ -336,7 +349,7 @@ function Filters({ f, setF, active, clients, counts }) {
 
 function Detail({ inv, today, actions, onClose }) {
   const s = statusOf(inv, today)
-  const to = inv.billTo || {}
+  const to = inv.who || inv.billTo || {}
   const items = (inv.items || []).filter((it) => it.description?.trim() || Number(it.unitPrice) > 0)
   const shown = items.slice(0, 5)
   const sub = inv.subtotal ?? items.reduce((n, it) => n + (Number(it.qty) || 0) * (Number(it.unitPrice) || 0), 0)
