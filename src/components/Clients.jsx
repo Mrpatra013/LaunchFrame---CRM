@@ -151,7 +151,7 @@ export default function Clients({ openMenu, tab, setTab }) {
         <div className="ws-head-top">
           <div>
             <button className="btn ghost sm menu-btn" onClick={openMenu} style={{ marginBottom: 12 }}><IconMenu size={15} />Menu</button>
-            <div className="eyebrow sched-eyebrow">Clients · AI invoice builder</div>
+            <div className="eyebrow sched-eyebrow">Finance · AI invoice builder</div>
             <h1 className="ws-title">Invoices</h1>
           </div>
           <div className="bd-head-acts">

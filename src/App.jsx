@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react'
 import { can, unreadDmsIn, unseenTotal, useStore, useWorkspace } from './store.jsx'
 import Login from './components/Login.jsx'
 import { Avatar, CAN_AUTOFOCUS, Modal } from './components/ui.jsx'
-import { IconArrowRight, IconBell, IconCalendar, IconFileText, IconLogOut, IconMenu, IconPlus, IconVideo, IconX } from './components/Icons.jsx'
+import { IconArrowRight, IconBell, IconCalendar, IconFileText, IconLogOut, IconMenu, IconPlus, IconTrend, IconVideo, IconX } from './components/Icons.jsx'
 import Clients from './components/Clients.jsx'
+import Finance from './components/Finance.jsx'
 import { statusOf } from './lib/invoice.js'
 import Schedule from './components/Schedule.jsx'
 import Meetings, { CallLayer } from './components/Meetings.jsx'
@@ -45,7 +46,7 @@ function Shell() {
   const [creating, setCreating] = useState(false)
   const [railOpen, setRailOpen] = useState(false)
   const [pushOpen, setPushOpen] = useState(false)
-  // left menu: Clients (founders), the Schedule calendar, Meetings, or a workspace
+  // left menu: Finance (founders), the Schedule calendar, Meetings, or a workspace
   const [section, setSection] = useState(() => { try { return localStorage.getItem('hq:section') || 'workspace' } catch { return 'workspace' } })
   const [billTab, setBillTab] = useState('overview')
   const founder = !!state.me?.isOwner
@@ -107,12 +108,16 @@ function Shell() {
 
         {founder && (
           <>
-            <div className="eyebrow">Clients</div>
+            <div className="eyebrow">Finance</div>
             <div className="ws-list rail-sched">
-              <button className={`ws-item ${shown === 'clients' ? 'active' : ''}`} onClick={() => openClients('overview')}>
+              <button className={`ws-item ${shown === 'clients' && billTab !== 'tracker' ? 'active' : ''}`} onClick={() => openClients('overview')}>
                 <span className="ws-mark"><IconFileText size={15} /></span>
                 <span className="name">Invoices</span>
                 {overdueCount > 0 && <span className="count rail-late" title="Unpaid invoices past their due date">{overdueCount} overdue</span>}
+              </button>
+              <button className={`ws-item ${shown === 'clients' && billTab === 'tracker' ? 'active' : ''}`} onClick={() => openClients('tracker')}>
+                <span className="ws-mark"><IconTrend size={15} /></span>
+                <span className="name">Tracker</span>
               </button>
             </div>
           </>
@@ -161,7 +166,9 @@ function Shell() {
 
       <main className="main">
         {shown === 'clients' ? (
-          <Clients openMenu={() => setRailOpen(true)} tab={billTab} setTab={setBillTab} />
+          billTab === 'tracker'
+            ? <Finance openMenu={() => setRailOpen(true)} />
+            : <Clients openMenu={() => setRailOpen(true)} tab={billTab} setTab={setBillTab} />
         ) : shown === 'schedule' ? (
           <Schedule openMenu={() => setRailOpen(true)} />
         ) : shown === 'meetings' ? (

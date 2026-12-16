@@ -148,6 +148,11 @@ const toProfile = (r) => r && ({
   paymentInfo: r.payment_info || '', defaultNotes: r.default_notes || '',
 })
 
+const toExpense = (r) => ({
+  id: r.id, name: r.name, category: r.category, amount: Number(r.amount) || 0, currency: r.currency,
+  spentOn: r.spent_on, recurring: !!r.recurring, endsOn: r.ends_on || null, notes: r.notes || '', createdAt: msOf(r.created_at),
+})
+
 const must = ({ data, error }) => {
   if (error) throw error
   return data
@@ -159,6 +164,8 @@ const friendly = (e) => {
   if (/invoices_number_key/.test(msg)) return 'That invoice number is already used. Pick another.'
   if (/business_profile_(logo|stamp|signature)_check/.test(msg)) return 'That image is too big. Try a smaller one.'
   if (/invoices_check/.test(msg)) return 'The due date can’t be before the issue date.'
+  if (/expenses_ends_check/.test(msg)) return 'The end month can’t be before the start month.'
+  if (/relation "public.expenses" does not exist|expenses.*schema cache/i.test(msg)) return 'Finance isn’t set up yet: run migration 0023_expenses.sql in Supabase.'
   if (/row-level security|permission denied/i.test(msg)) return 'You don’t have permission to do that.'
   return msg
 }
@@ -198,7 +205,7 @@ export function StoreProvider({ children }) {
   const [contacts, setContacts] = useState([]) // Inbox: everyone you can message (share a workspace) + past chats
   const [events, setEvents] = useState([]) // Schedule: events you made or were invited to
   const [meetings, setMeetings] = useState([]) // Meetings: calls you started or were added to, newest first
-  const [billing, setBilling] = useState({ loaded: false, clients: [], invoices: [], profile: null }) // Clients: founders only
+  const [billing, setBilling] = useState({ loaded: false, clients: [], invoices: [], profile: null, expenses: [] }) // Finance: founders only
   const [loaded, setLoaded] = useState(false)
   const [toast, setToast] = useState(null)
   const uid = session?.user?.id
@@ -356,10 +363,12 @@ export function StoreProvider({ children }) {
       supabase.from('invoices').select('id, number, client_id, bill_to, bill_from, issue_date, due_date, currency, items, tax_percent, discount, notes, status, paid_at, subtotal, tax, total, created_by, created_at, updated_at').order('issue_date', { ascending: false }).order('number', { ascending: false }).limit(5000),
       supabase.from('business_profile').select('*').eq('id', 1).maybeSingle(),
     ].map((p) => p.then(must)))
-    setBilling({ loaded: true, clients: clients.map(toClient), invoices: invoices.map(toInvoice), profile: toProfile(profile) })
+    // expenses are optional until migration 0023 is applied
+    const expenses = await supabase.from('expenses').select('*').order('spent_on', { ascending: false }).limit(5000).then(must).catch(() => null)
+    setBilling({ loaded: true, clients: clients.map(toClient), invoices: invoices.map(toInvoice), profile: toProfile(profile), expenses: (expenses || []).map(toExpense), expensesReady: !!expenses })
   }, [uid])
   useEffect(() => {
-    if (!uid || !isFounder) { setBilling({ loaded: false, clients: [], invoices: [], profile: null }); return }
+    if (!uid || !isFounder) { setBilling({ loaded: false, clients: [], invoices: [], profile: null, expenses: [] }); return }
     loadBilling().catch(() => setBilling((b) => ({ ...b, loaded: true }))) // optional until migration 0022 is applied
     let timer
     const reload = () => { clearTimeout(timer); timer = setTimeout(() => loadBilling().catch(() => {}), 150) }
@@ -367,6 +376,7 @@ export function StoreProvider({ children }) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'clients' }, reload)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'invoices' }, reload)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'business_profile' }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, reload)
       .subscribe(catchUp(reload))
     const off = onReturn(reload)
     return () => { clearTimeout(timer); off(); supabase.removeChannel(ch) }
@@ -743,6 +753,27 @@ export function StoreProvider({ children }) {
       case 'deleteClient':
         must(await supabase.from('clients').delete().eq('id', a.id))
         setBilling((b) => ({ ...b, clients: b.clients.filter((x) => x.id !== a.id), invoices: b.invoices.map((i) => (i.clientId === a.id ? { ...i, clientId: null } : i)) }))
+        return true
+
+      /* ---------- Finance: expenses ---------- */
+      case 'saveExpense': {
+        const e = a.expense
+        const row = {
+          name: (e.name || '').trim(), category: e.category || 'other', amount: Math.max(0, Number(e.amount) || 0),
+          currency: e.currency || 'INR', spent_on: e.spentOn, recurring: !!e.recurring,
+          ends_on: e.recurring && e.endsOn ? e.endsOn : null, notes: e.notes || '',
+        }
+        const saved = e.id
+          ? must(await supabase.from('expenses').update(row).eq('id', e.id).select('*').single())
+          : must(await supabase.from('expenses').insert(row).select('*').single())
+        const exp = toExpense(saved)
+        setBilling((b) => ({ ...b, expenses: [exp, ...b.expenses.filter((x) => x.id !== exp.id)].sort((x, y) => y.spentOn.localeCompare(x.spentOn)) }))
+        return exp
+      }
+
+      case 'deleteExpense':
+        must(await supabase.from('expenses').delete().eq('id', a.id))
+        setBilling((b) => ({ ...b, expenses: b.expenses.filter((x) => x.id !== a.id) }))
         return true
 
       case 'nextInvoiceNumber':
