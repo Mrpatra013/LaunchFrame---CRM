@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useStore } from '../store.jsx'
 import { STATUS_LABEL, fmtDay, money, statusOf, totals, withLiveFrom } from '../lib/invoice.js'
@@ -8,9 +8,23 @@ import { IconPencil, IconPrinter, IconX } from './Icons.jsx'
  * "Download PDF" opens the browser's print dialog (choose "Save as PDF"); the print stylesheet
  * hides the app so only the sheet is printed. Rendered into <body> so nothing in the app clips it. */
 
+const SHEET_W = 794 // A4 width in CSS px
+
 export default function InvoicePreview({ invoice: given, onClose, onEdit }) {
   const { state } = useStore()
   const invoice = withLiveFrom(given, state.billing?.profile) // drafts follow the business profile live
+  const fitRef = useRef(null)
+  const [scale, setScale] = useState(1)
+  useEffect(() => {
+    const el = fitRef.current
+    if (!el) return
+    const fit = () => setScale(Math.min(1, el.clientWidth / SHEET_W))
+    fit()
+    const ro = new ResizeObserver(fit)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose()
     window.addEventListener('keydown', onKey)
@@ -29,18 +43,22 @@ export default function InvoicePreview({ invoice: given, onClose, onEdit }) {
           <button className="icon-btn inv-bar-x" onClick={onClose} aria-label="Close preview" title="Close"><IconX size={18} /></button>
         </div>
       </div>
-      <InvoiceSheet invoice={invoice} />
+      {/* the A4 sheet keeps its desktop layout everywhere; on small screens it is shrunk to fit */}
+      <div className="inv-fit" ref={fitRef}>
+        <div className="inv-zoom" style={{ zoom: scale }}>
+          <InvoiceSheet invoice={invoice} />
+        </div>
+      </div>
     </div>,
     document.body,
   )
 }
 
-// Every row has the same five cells, so hiding No. and Rate on phones keeps the columns lined up.
 function SumRow({ label, value }) {
   return (
     <tr className="sum">
       <td className="n" />
-      <td colSpan={2}><span className="ph">{label}</span></td>
+      <td colSpan={2} />
       <td className="rt">{label}</td>
       <td className="r">{value}</td>
     </tr>
@@ -64,7 +82,6 @@ export function InvoiceSheet({ invoice: v }) {
         <div className="inv-brand">
           {f.logo && <img className="inv-logo" src={f.logo} alt="" />}
           <h1>Invoice</h1>
-          <div className="inv-biz">{f.name || 'Your business'}</div>
           <ul className="inv-contact">
             {f.phone && <li><i>Tel</i>{f.phone}</li>}
             {f.email && <li><i>Mail</i>{f.email}</li>}
