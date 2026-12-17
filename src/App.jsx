@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useState } from 'react'
 import { can, unreadDmsIn, unseenIn, unseenTotal, useStore, useWorkspace } from './store.jsx'
 import Login from './components/Login.jsx'
 import { Avatar, CAN_AUTOFOCUS, Modal } from './components/ui.jsx'
-import { IconArrowRight, IconBell, IconCalendar, IconFileText, IconLogOut, IconMenu, IconPlus, IconTrend, IconUsers, IconVideo, IconX } from './components/Icons.jsx'
+import { IconArrowRight, IconBell, IconCalendar, IconFileText, IconLock, IconLogOut, IconMenu, IconPlus, IconTrend, IconUsers, IconVideo, IconX } from './components/Icons.jsx'
 import { statusOf } from './lib/invoice.js'
 import Meetings, { CallLayer } from './components/Meetings.jsx'
 import PushSettings from './components/PushSettings.jsx'
@@ -16,10 +16,12 @@ const pages = {
   Timeline: () => import('./components/Timeline.jsx'),
   Settings: () => import('./components/Settings.jsx'),
   ClientsPage: () => import('./components/ClientsPage.jsx'),
+  CredentialsPage: () => import('./components/CredentialsPage.jsx'),
   Deliverables: () => import('./components/Deliverables.jsx'),
   ClientInvoices: () => import('./components/ClientInvoices.jsx'),
 }
 const ClientsPage = lazy(pages.ClientsPage)
+const CredentialsPage = lazy(pages.CredentialsPage)
 const Deliverables = lazy(pages.Deliverables)
 const ClientInvoices = lazy(pages.ClientInvoices)
 const Clients = lazy(pages.Clients)
@@ -84,7 +86,7 @@ function Shell() {
   const founder = !!state.me?.isOwner
   const isClient = !!state.me?.isClient // a client login: their workspace only
   const [newInvoiceFor, setNewInvoiceFor] = useState(null) // Clients page → "New invoice"
-  const shown = isClient ? 'workspace' : (section === 'clients' || section === 'clientsPage') && !founder ? 'workspace' : section
+  const shown = isClient ? 'workspace' : ['clients', 'clientsPage', 'credentials'].includes(section) && !founder ? 'workspace' : section
   useEffect(() => { try { localStorage.setItem('hq:section', section) } catch { /* ignore */ } }, [section])
   // the call you're in (Meetings), and whether it's minimised to a small bar
   const [callId, setCallId] = useState(null)
@@ -157,6 +159,13 @@ function Shell() {
                 {state.billing.clients.length > 0 && <span className="count">{state.billing.clients.length}</span>}
               </button>
             </div>
+            <div className="eyebrow">Credentials</div>
+            <div className="ws-list rail-sched">
+              <button className={`ws-item ${shown === 'credentials' ? 'active' : ''}`} onClick={() => { setSection('credentials'); setRailOpen(false) }}>
+                <span className="ws-mark"><IconLock size={15} /></span>
+                <span className="name">Credentials</span>
+              </button>
+            </div>
             <div className="eyebrow">Finance</div>
             <div className="ws-list rail-sched">
               <button className={`ws-item ${shown === 'clients' && billTab !== 'tracker' ? 'active' : ''}`} onClick={() => openClients('overview')}>
@@ -216,7 +225,9 @@ function Shell() {
 
       <main className="main">
         <Suspense fallback={<div className="page-loading" aria-busy="true" />}>
-        {shown === 'clientsPage' ? (
+        {shown === 'credentials' ? (
+          <CredentialsPage openMenu={() => setRailOpen(true)} />
+        ) : shown === 'clientsPage' ? (
           <ClientsPage openMenu={() => setRailOpen(true)} openWorkspace={openWorkspace} newInvoice={(c) => { setNewInvoiceFor(c); openClients('overview') }} />
         ) : shown === 'clients' ? (
           billTab === 'tracker'
