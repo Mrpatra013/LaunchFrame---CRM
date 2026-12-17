@@ -149,6 +149,9 @@ function Shell() {
           <button className="rail-close" onClick={() => setRailOpen(false)} aria-label="Close sidebar" title="Close"><IconX size={18} /></button>
         </div>
 
+        {/* everything between the header and your profile scrolls; those two stay put */}
+        <nav className="rail-body" aria-label="Sections">
+
         {founder && (
           <>
             <div className="eyebrow">Clients</div>
@@ -211,6 +214,7 @@ function Shell() {
           ))}
           {state.me?.isOwner && <button className="rail-new" onClick={() => setCreating(true)}><IconPlus size={15} />New workspace</button>}
         </div>
+        </nav>
 
         <div className="rail-foot">
           <Avatar user={state.me} />
