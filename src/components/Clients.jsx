@@ -36,7 +36,7 @@ function dueText(inv, today) {
   return d === 0 ? 'Due today' : d > 0 ? `In ${d} day${d === 1 ? '' : 's'}` : `${-d} day${d === -1 ? '' : 's'} late`
 }
 
-export default function Clients({ openMenu, tab, setTab }) {
+export default function Clients({ openMenu, tab, setTab, newFor, clearNewFor, openClientsPage }) {
   const { state, dispatch } = useStore()
   const { billing } = state
   const [editing, setEditing] = useState(null) // editor start state
@@ -128,6 +128,12 @@ export default function Clients({ openMenu, tab, setTab }) {
 
   const open = (start) => { setViewing(null); setSheet(false); setEditing(start) }
   const create = (seed) => open(newInvoice(billing.profile, seed))
+  // "New invoice" from the Clients page opens the editor for that client
+  useEffect(() => {
+    if (!newFor || !billing.loaded) return
+    create({ clientId: newFor.id, billTo: billToOf(newFor) })
+    clearNewFor?.()
+  }, [newFor, billing.loaded]) // eslint-disable-line react-hooks/exhaustive-deps
   const duplicate = (inv) => {
     const gap = inv.dueDate ? daysFrom(inv.issueDate, inv.dueDate) : null
     create({ clientId: inv.clientId, billTo: { ...inv.who }, items: inv.items.map((x) => ({ ...x })), taxPercent: inv.taxPercent, discount: inv.discount, notes: inv.notes, currency: inv.currency, dueDate: gap === null ? null : addDays(isoDay(), gap) })
@@ -272,6 +278,7 @@ export default function Clients({ openMenu, tab, setTab }) {
               <ClientList
                 onInvoices={(id) => { setF({ q: '', client: id, status: 'all', from: '', to: '' }); viewRef.current?.querySelector('.bd-filters')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }}
                 onBill={(c) => create({ clientId: c.id, billTo: billToOf(c) })}
+                openClientsPage={openClientsPage}
               />
             </section>
           </>
@@ -467,7 +474,7 @@ function AiBox({ onDraft, compact = false }) {
 
 /* ------------------------------------------------------------------ clients */
 
-function ClientList({ onInvoices, onBill }) {
+function ClientList({ onInvoices, onBill, openClientsPage }) {
   const { state, dispatch } = useStore()
   const { clients, invoices } = state.billing
   const [edit, setEdit] = useState(null)
@@ -516,7 +523,9 @@ function ClientList({ onInvoices, onBill }) {
                     {c.company && c.company !== c.name && <small>{c.company}</small>}
                   </div>
                   <button className="icon-btn" title="Edit" aria-label={`Edit ${c.name}`} onClick={() => setEdit(c)}><IconPencil size={14} /></button>
-                  <button className="icon-btn danger" title="Delete" aria-label={`Delete ${c.name}`} onClick={() => remove(c)}><IconTrash size={14} /></button>
+                  {c.hasLogin || c.workspaceId
+                    ? <button className="portal-chip" title="Has a client login: manage it on the Clients page" onClick={() => openClientsPage?.()}>Portal</button>
+                    : <button className="icon-btn danger" title="Delete" aria-label={`Delete ${c.name}`} onClick={() => remove(c)}><IconTrash size={14} /></button>}
                 </div>
                 {(c.email || c.phone) && <p className="client-contact">{[c.email, c.phone].filter(Boolean).join(' · ')}</p>}
                 <dl className="client-nums">
@@ -543,7 +552,7 @@ function ClientList({ onInvoices, onBill }) {
   )
 }
 
-function ClientModal({ client, onClose }) {
+export function ClientModal({ client, onClose }) {
   const { dispatch } = useStore()
   const [c, setC] = useState({ name: '', company: '', email: '', phone: '', address: '', gstin: '', notes: '', ...client })
   const [busy, setBusy] = useState(false)

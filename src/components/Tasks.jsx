@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { PRIORITIES, STATUSES, can, canEditTask, useStore } from '../store.jsx'
+import { PRIORITIES, can, canEditTask, canSetStatus, statusesFor, useStore } from '../store.jsx'
 import { Avatar, CAN_AUTOFOCUS, EmojiPicker, Modal, dueInfo, fmtTime, insertAtCursor, Linkify, splitLinks } from './ui.jsx'
-import { IconArrowUpRight, IconPlay, IconPlus, IconSmile } from './Icons.jsx'
+import { IconArrowUpRight, IconCheck, IconPlay, IconPlus, IconRefresh, IconSmile } from './Icons.jsx'
 
 /** Only the assigned teammate gets a Go (start) button, while the task is still To do. */
 const canStart = (t, me) => t.status === 'todo' && !!t.assigneeId && t.assigneeId === me
@@ -18,8 +18,52 @@ function StartButton({ onStart, className = '' }) {
 
 const startedLabel = (t) => t.startedAt && t.status !== 'todo' ? `Started ${fmtTime(t.startedAt)}` : null
 
+/** The client's buttons on work waiting for their review: Approve (→ Delivered) or Ask for revisions. */
+function ReviewButtons({ ws, t, onRevise, compact = false }) {
+  const { dispatch } = useStore()
+  const [busy, setBusy] = useState(false)
+  const approve = async (e) => {
+    e?.stopPropagation()
+    setBusy(true)
+    await dispatch({ type: 'reviewTask', wsId: ws.id, taskId: t.id, approve: true })
+    setBusy(false)
+  }
+  return (
+    <div className={`review-btns ${compact ? 'compact' : ''}`} onClick={(e) => e.stopPropagation()}>
+      <button type="button" className="btn sm ok-btn" disabled={busy} onClick={approve}><IconCheck size={13} />{busy ? 'Approving…' : 'Approve'}</button>
+      <button type="button" className="btn sm ghost" disabled={busy} onClick={() => onRevise(t)}><IconRefresh size={13} />Revisions</button>
+    </div>
+  )
+}
+
+function ReviseModal({ ws, task, onClose }) {
+  const { dispatch } = useStore()
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const send = async () => {
+    if (busy) return
+    setBusy(true)
+    const ok = await dispatch({ type: 'reviewTask', wsId: ws.id, taskId: task.id, approve: false, note: note.trim() })
+    setBusy(false)
+    if (ok) onClose()
+  }
+  return (
+    <Modal title="Ask for revisions" onClose={onClose}
+      footer={<><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn blue" onClick={send} disabled={busy}>{busy ? 'Sending…' : 'Send back'}</button></>}>
+      <p className="muted" style={{ margin: 0, fontSize: 13.5 }}><b style={{ color: 'var(--ink)' }}>{task.title}</b> goes back to In progress, and your note is posted in Work so the team sees it.</p>
+      <div className="field">
+        <label>What should change?</label>
+        <textarea className="textarea" autoFocus={CAN_AUTOFOCUS} maxLength={1500} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Shorten the intro, use the new logo at the end" />
+      </div>
+    </Modal>
+  )
+}
+
 export default function Tasks({ ws }) {
-  const { state, dispatch } = useStore()
+  const { state, dispatch, say } = useStore()
+  const STATUSES = statusesFor(ws)
+  const isClient = ws.myRole === 'client'
+  const [revising, setRevising] = useState(null)
   const [view, setView] = useState('board')
   const [who, setWho] = useState('all')
   const [editing, setEditing] = useState(null) // task object or {} for new
@@ -33,7 +77,8 @@ export default function Tasks({ ws }) {
   const start = (t) => dispatch({ type: 'startTask', wsId: ws.id, taskId: t.id })
 
   const drop = (status) => {
-    if (dragId) dispatch({ type: 'moveTask', wsId: ws.id, taskId: dragId, status })
+    if (dragId && !canSetStatus(ws, status)) say('Only the founders move tasks to Review or Delivered here.')
+    else if (dragId && ws.tasks.find((t) => t.id === dragId)?.status !== status) dispatch({ type: 'moveTask', wsId: ws.id, taskId: dragId, status })
     setDragId(null)
     setOverCol(null)
   }
@@ -52,7 +97,7 @@ export default function Tasks({ ws }) {
             <option value="none">Unassigned</option>
           </select>
         </div>
-        {can(ws, 'createTasks') && <button className="btn blue new-task-btn" onClick={() => setEditing({})}><IconPlus size={15} />New task</button>}
+        {can(ws, 'createTasks') && <button className="btn blue new-task-btn" onClick={() => setEditing({})}><IconPlus size={15} />{isClient ? 'Add task' : 'New task'}</button>}
       </div>
 
       {view === 'board' && (
@@ -85,10 +130,11 @@ export default function Tasks({ ws }) {
                     onStart={canStart(t, state.me.id) ? () => start(t) : null}
                     onDragStart={() => setDragId(t.id)}
                     onDragEnd={() => { setDragId(null); setOverCol(null) }}
+                    review={isClient && t.status === 'review' ? <ReviewButtons ws={ws} t={t} compact onRevise={setRevising} /> : null}
                     onOpen={() => setEditing(t)} />
                 ))}
                 {col.length === 0 && <div className="col-empty">No tasks here</div>}
-                {can(ws, 'createTasks') && (
+                {can(ws, 'createTasks') && (!isClient || s.key === 'todo') && (
                   <button className="icon-btn col-add" style={{ width: '100%', justifyContent: 'flex-start', padding: '8px 10px' }}
                     onClick={() => setEditing({ status: s.key })}><IconPlus size={14} />Add</button>
                 )}
@@ -112,10 +158,11 @@ export default function Tasks({ ws }) {
                       {canEditTask(ws) ? (
                         <select className="role-select" value={t.status} onClick={(e) => e.stopPropagation()}
                           onChange={(e) => dispatch({ type: 'moveTask', wsId: ws.id, taskId: t.id, status: e.target.value })}>
-                          {STATUSES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                          {STATUSES.map((s) => <option key={s.key} value={s.key} disabled={!canSetStatus(ws, s.key) && t.status !== s.key}>{s.label}</option>)}
                         </select>
                       ) : <span className="chip">{STATUSES.find((s) => s.key === t.status)?.label}</span>}
                       {canStart(t, state.me.id) && <StartButton className="in-list" onStart={() => start(t)} />}
+                      {isClient && t.status === 'review' && <ReviewButtons ws={ws} t={t} compact onRevise={setRevising} />}
                     </td>
                     <td className="hide-sm"><span className={`chip p-${t.priority}`}>{t.priority}</span></td>
                     <td className="due-cell"><span className={`due ${d.cls}`}>{d.label}</span></td>
@@ -128,12 +175,13 @@ export default function Tasks({ ws }) {
         </div>
       )}
 
-      {editing && <TaskModal ws={ws} task={editing} onClose={() => setEditing(null)} />}
+      {editing && <TaskModal ws={ws} task={editing} onClose={() => setEditing(null)} onRevise={(t) => { setEditing(null); setRevising(t) }} />}
+      {revising && <ReviseModal ws={ws} task={revising} onClose={() => setRevising(null)} />}
     </>
   )
 }
 
-function TaskCard({ t, user, dragging, movable, onStart, onDragStart, onDragEnd, onOpen }) {
+function TaskCard({ t, user, dragging, movable, onStart, onDragStart, onDragEnd, onOpen, review }) {
   const d = dueInfo(t)
   const started = startedLabel(t)
   return (
@@ -152,6 +200,7 @@ function TaskCard({ t, user, dragging, movable, onStart, onDragStart, onDragEnd,
       <span className={`chip p-${t.priority}`}>{t.priority}</span>
       {user && <span className="tcard-who">{user.name}</span>}
       {started && t.status === 'doing' && <span className="tcard-started"><IconPlay size={9} />{started}</span>}
+      {review}
       <div className="foot">
         <span className={`due ${d.cls}`}>{d.label}</span>
         <Avatar user={user} size="sm" />
@@ -160,8 +209,10 @@ function TaskCard({ t, user, dragging, movable, onStart, onDragStart, onDragEnd,
   )
 }
 
-export function TaskModal({ ws, task, onClose }) {
+export function TaskModal({ ws, task, onClose, onRevise }) {
   const { state, dispatch } = useStore()
+  const STATUSES = statusesFor(ws)
+  const isClient = ws.myRole === 'client'
   const isNew = !task.id
   const [f, setF] = useState({
     title: '', desc: '', assigneeId: '', status: 'todo', priority: 'medium', start: '', due: '',
@@ -223,7 +274,14 @@ export function TaskModal({ ws, task, onClose }) {
       {!isNew && startedLabel(task) && (
         <p className="started-note"><IconPlay size={10} />{startedLabel(task)} by {state.users[task.assigneeId]?.name || 'the assignee'}</p>
       )}
-      {!editable && <p className="muted" style={{ margin: 0, fontSize: 13 }}>View only: you don’t have permission to edit this task.</p>}
+      {!isNew && isClient && task.status === 'review' && onRevise && (
+        <div className="start-banner review-banner">
+          <div><b>Ready for your review.</b><span>Check the video link in Work, then approve it or ask for changes.</span></div>
+          <ReviewButtons ws={ws} t={task} onRevise={onRevise} />
+        </div>
+      )}
+      {isNew && isClient && <p className="muted" style={{ margin: 0, fontSize: 13 }}>The founders will pick who works on it.</p>}
+      {!editable && !isClient && <p className="muted" style={{ margin: 0, fontSize: 13 }}>View only: you don’t have permission to edit this task.</p>}
       <fieldset disabled={!editable} style={{ border: 0, padding: 0, margin: 0, width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div className="field">
         <label>Title</label>
@@ -254,13 +312,13 @@ export function TaskModal({ ws, task, onClose }) {
         )}
       </div>
       <div className="grid2">
-        <div className="field">
+        {!isClient && <div className="field">
           <label>Assign to</label>
           <select className="select" value={f.assigneeId || ''} onChange={set('assigneeId')}>
             <option value="">Unassigned</option>
-            {members.map((m) => <option key={m.userId} value={m.userId}>{state.users[m.userId]?.name}{m.userId === me ? ' (me)' : ''}</option>)}
+            {members.filter((m) => m.role !== 'client').map((m) => <option key={m.userId} value={m.userId}>{state.users[m.userId]?.name}{m.userId === me ? ' (me)' : ''}</option>)}
           </select>
-        </div>
+        </div>}
         <div className="field">
           <label>Priority</label>
           <select className="select" value={f.priority} onChange={set('priority')}>
@@ -277,14 +335,16 @@ export function TaskModal({ ws, task, onClose }) {
         </div>
       </div>
       {badRange && <span style={{ color: 'var(--danger)', fontSize: 13 }}>Due date is before the start date.</span>}
-      <div className="field">
+      {!isClient && <div className="field">
         <label>Status</label>
         <div className="seg" style={{ alignSelf: 'flex-start', flexWrap: 'wrap' }}>
           {STATUSES.map((s) => (
-            <button key={s.key} type="button" className={f.status === s.key ? 'on' : ''} onClick={() => setF({ ...f, status: s.key })}>{s.label}</button>
+            <button key={s.key} type="button" className={f.status === s.key ? 'on' : ''} disabled={!canSetStatus(ws, s.key) && task.status !== s.key}
+              title={canSetStatus(ws, s.key) ? undefined : 'Only the founders move tasks to Review or Delivered here'} onClick={() => setF({ ...f, status: s.key })}>{s.label}</button>
           ))}
         </div>
-      </div>
+      </div>}
+      {isClient && !isNew && <div className="field"><label>Status</label><span className="chip" style={{ alignSelf: 'flex-start' }}>{STATUSES.find((s) => s.key === task.status)?.label}</span></div>}
       </fieldset>
     </Modal>
   )

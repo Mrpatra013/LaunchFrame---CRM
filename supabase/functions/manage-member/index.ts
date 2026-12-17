@@ -10,6 +10,14 @@
 //   { action: 'password', userId, password }           set a new password
 //   { action: 'remove',  workspaceId, userId }         remove; deletes the login if no workspaces remain
 //
+// Clients (founders only; see migration 0024):
+//   { action: 'createClient', client, email, password, clientId? }  login + own workspace (Work and
+//                                                       Founders channels) + the client record
+//   { action: 'clientPassword', clientId, password }    set a new password for a client's login
+//   { action: 'removeClientLogin', clientId }           delete the login; record, invoices and workspace stay
+//   { action: 'removeClient', clientId, deleteWorkspace } delete the login, the record and (by default)
+//                                                       the workspace; invoices stay, unlinked
+//
 // Only owners (main or co-owner) of a workspace may manage its teammates. Owners themselves
 // can never be changed or removed through here.
 
@@ -65,6 +73,16 @@ Deno.serve(async (req) => {
     const { data } = await admin.from('workspace_members').select('role').eq('user_id', userId).in('workspace_id', ids)
     return !!data?.length && data.every((r) => r.role === 'member')
   }
+  // the Founder or a co-founder (founder view, migration 0010)
+  const isFounderView = async () => {
+    const { data } = await admin.from('profiles').select('is_owner').eq('id', callerId).maybeSingle()
+    return data?.is_owner === true
+  }
+  const clientRow = async (id: unknown) => {
+    if (typeof id !== 'string') return null
+    const { data } = await admin.from('clients').select('id, user_id, workspace_id').eq('id', id).maybeSingle()
+    return data
+  }
   const checkPassword = (p: unknown) => typeof p === 'string' && p.length >= 8 && p.length <= 72
 
   switch (body.action) {
@@ -110,6 +128,8 @@ Deno.serve(async (req) => {
         admin.from('workspace_members').select('role').eq('workspace_id', body.workspaceId).eq('user_id', body.userId).maybeSingle(),
       ])
       if (!target || target.is_founder) return fail('Teammate not found', 404)
+      const { count: asClient } = await admin.from('workspace_members').select('*', { count: 'exact', head: true }).eq('user_id', body.userId).eq('role', 'client')
+      if (asClient) return fail('That’s a client login. Clients only see their own workspace.', 409)
       if (already) return fail('They’re already in this workspace', 409)
       const isFounder = caller?.is_founder === true
       if (!isFounder) {
@@ -152,6 +172,102 @@ Deno.serve(async (req) => {
         deleted = true
       }
       return json({ ok: true, loginDeleted: deleted })
+    }
+
+    case 'createClient': {
+      if (!(await isFounderView())) return fail('Only the founders can add clients', 403)
+      const c = (body.client && typeof body.client === 'object') ? body.client as Record<string, unknown> : {}
+      const str = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max)
+      const details = {
+        name: str(c.name, 200), company: str(c.company, 200), email: str(c.email, 200), phone: str(c.phone, 60),
+        address: str(c.address, 1000), gstin: str(c.gstin, 30), notes: str(c.notes, 2000),
+      }
+      const email = String(body.email ?? '').trim().toLowerCase()
+      if (!details.name) return fail('Enter the client’s name')
+      if (!EMAIL_RE.test(email) || email.length > 254) return fail('Enter a valid login email')
+      if (!checkPassword(body.password)) return fail('Password must be 8–72 characters')
+      const { data: taken } = await admin.from('profiles').select('id').eq('email', email).maybeSingle()
+      if (taken) return fail('That email already has a login', 409)
+
+      // giving an existing invoice client a login
+      let existingId: string | null = null
+      if (body.clientId) {
+        const { data: ex } = await admin.from('clients').select('id, user_id').eq('id', body.clientId).maybeSingle()
+        if (!ex) return fail('Client not found', 404)
+        if (ex.user_id) return fail('This client already has a login', 409)
+        existingId = ex.id
+      }
+
+      const { data: created, error } = await admin.auth.admin.createUser({
+        email, password: body.password, email_confirm: true, user_metadata: { full_name: details.name },
+      })
+      if (error || !created.user) return fail(error?.message ?? 'Could not create the login', 500)
+      const userId = created.user.id
+      let wsId: string | null = null
+      const undo = async (msg: string) => {
+        if (wsId) await admin.from('workspaces').delete().eq('id', wsId)
+        await admin.auth.admin.deleteUser(userId)
+        return fail(msg, 500)
+      }
+
+      // their workspace: the Founder and you as owners, then the client
+      const { data: founderRow } = await admin.from('profiles').select('id').eq('is_founder', true).maybeSingle()
+      const founder = founderRow?.id ?? callerId
+      const wsName = (details.company || details.name).slice(0, 80)
+      const { data: ws, error: wsErr } = await admin.from('workspaces')
+        .insert({ name: wsName, description: `Client workspace for ${details.name}`.slice(0, 200), owner_id: founder }).select('id').single()
+      if (wsErr || !ws) return undo(wsErr?.message ?? 'Could not create the workspace')
+      wsId = ws.id
+      const owners = [...new Set([founder, callerId])].map((user_id) => ({ workspace_id: wsId, user_id, role: 'owner' }))
+      const { error: mErr } = await admin.from('workspace_members').insert([
+        ...owners,
+        { workspace_id: wsId, user_id: userId, role: 'client', perms: { viewTimeline: true, createTasks: true } },
+      ])
+      if (mErr) return undo(mErr.message)
+      const { error: cErr } = await admin.from('channels').insert([
+        { workspace_id: wsId, name: 'work', kind: 'work', topic: 'Work updates, files and video links', created_by: callerId },
+        { workspace_id: wsId, name: 'founders', kind: 'founders', topic: 'Talk to the founders', created_by: callerId },
+      ])
+      if (cErr) return undo(cErr.message)
+
+      const row = { ...details, user_id: userId, workspace_id: wsId }
+      const saved = existingId
+        ? await admin.from('clients').update(row).eq('id', existingId).select('*').single()
+        : await admin.from('clients').insert({ ...row, created_by: callerId }).select('*').single()
+      if (saved.error || !saved.data) return undo(saved.error?.message ?? 'Could not save the client')
+      return json({ ok: true, client: saved.data, workspaceId: wsId, email })
+    }
+
+    case 'clientPassword': {
+      if (!(await isFounderView())) return fail('Only the founders can manage client logins', 403)
+      const cl = await clientRow(body.clientId)
+      if (!cl?.user_id) return fail('This client has no login', 404)
+      if (!checkPassword(body.password)) return fail('Password must be 8–72 characters')
+      const { error } = await admin.auth.admin.updateUserById(cl.user_id, { password: body.password })
+      if (error) return fail(error.message, 500)
+      return json({ ok: true })
+    }
+
+    case 'removeClientLogin':
+    case 'removeClient': {
+      if (!(await isFounderView())) return fail('Only the founders can remove clients', 403)
+      const cl = await clientRow(body.clientId)
+      if (!cl) return fail('Client not found', 404)
+      // the login (their membership and private data go with it; their messages stay as "Former member")
+      if (cl.user_id) {
+        const { error } = await admin.auth.admin.deleteUser(cl.user_id)
+        if (error) return fail(error.message, 500)
+      }
+      if (body.action === 'removeClient') {
+        if (cl.workspace_id && body.deleteWorkspace !== false) {
+          const { error } = await admin.from('workspaces').delete().eq('id', cl.workspace_id)
+          if (error) return fail(error.message, 500)
+        }
+        // invoices keep their bill-to copy; their link to the client is cleared (on delete set null)
+        const { error } = await admin.from('clients').delete().eq('id', cl.id)
+        if (error) return fail(error.message, 500)
+      }
+      return json({ ok: true })
     }
 
     default:

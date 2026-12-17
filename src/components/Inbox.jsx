@@ -213,9 +213,9 @@ export default function Inbox({ ws }) {
                   {divider?.withId === withId && divider.id === d.id && (
                     <div className="new-divider" role="separator"><span>{divider.count} new message{divider.count === 1 ? '' : 's'}</span></div>
                   )}
-                  <div id={`d-${d.id}`} className={`msg ${mine ? 'mine' : 'theirs'} ${editing?.id === d.id ? 'editing' : ''} ${menuFor === d.id ? 'menu-open' : ''} ${i < 2 ? 'near-top' : ''}`}>
+                  <div id={`d-${d.id}`} className={`msg ${mine ? 'mine' : 'theirs'} ${editing?.id === d.id ? 'editing' : ''} ${menuFor === d.id ? 'menu-open' : ''} ${i < 2 ? 'near-top' : ''} ${d.pending ? 'pending' : ''}`}>
                     <div className="bubble">
-                      {true && (
+                      {!d.pending && (
                         <div className="meta">
                           <span className="msg-menu">
                             <button className="msg-dots" aria-label="Message options" aria-haspopup="menu" aria-expanded={menuFor === d.id}

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { DEFAULT_PERMS, PERMISSIONS, lastSeenLabel, roleTag, useStore } from '../store.jsx'
+import { DEFAULT_PERMS, PERMISSIONS, lastSeenLabel, roleTag, roleTagClass, useStore } from '../store.jsx'
 import { Avatar, CAN_AUTOFOCUS, Modal, useConfirm } from './ui.jsx'
 import { IconPencil, IconPlus, IconRefresh, IconStar } from './Icons.jsx'
 
@@ -39,7 +39,8 @@ export default function Members({ ws }) {
   const [confirmNode, ask] = useConfirm()
 
   const memberIds = new Set(ws.members.map((m) => m.userId))
-  const others = state.team.filter((u) => !memberIds.has(u.id) && !u.isFounder)
+  const clientIds = new Set(state.billing.clients.map((c) => c.userId).filter(Boolean)) // client logins never join as teammates
+  const others = state.team.filter((u) => !memberIds.has(u.id) && !u.isFounder && !clientIds.has(u.id))
 
   return (
     <>
@@ -59,7 +60,7 @@ export default function Members({ ws }) {
               const isMe = m.userId === state.me.id
               const tag = roleTag(ws, m)
               // founder: tap anyone but yourself · co-founder: tap teammates
-              const clickable = !isMe && m.userId !== ws.ownerId && (isMain || (isOwner && m.role !== 'owner'))
+              const clickable = !isMe && m.role !== 'client' && m.userId !== ws.ownerId && (isMain || (isOwner && m.role !== 'owner'))
               const person = (
                 <div className="person">
                   <Avatar user={u} />
@@ -79,12 +80,14 @@ export default function Members({ ws }) {
                   </td>
                   <td>
                     {tag
-                      ? <span className={`role-tag ${tag === 'Founder' ? 'founder' : 'cofounder'}`}>{tag}</span>
+                      ? <span className={`role-tag ${roleTagClass(tag)}`}>{tag}</span>
                       : <span className="muted mono">—</span>}
                   </td>
                   <td>
                     {m.role === 'owner'
                       ? <span className="chip">All</span>
+                      : m.role === 'client'
+                        ? <span className="chip" title="Managed from the Clients page">Client portal</span>
                       : clickable
                         ? <button className="chip outline perm-chip" onClick={() => setPermsFor(m)}>{permCount(m.perms)} of {PERMISSIONS.length}<IconPencil size={11} /></button>
                         : <span className="chip">{permCount(m.perms)} of {PERMISSIONS.length}</span>}

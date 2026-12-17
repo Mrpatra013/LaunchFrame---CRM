@@ -1,0 +1,23 @@
+{
+  "version": "5",
+  "specifiers": {
+    "jsr:@supabase/supabase-js@2": "2.120.0"
+  },
+  "jsr": {
+    "@supabase/supabase-js@2.120.0": {
+      "integrity": "1da3485958948434b3a8c2df417ce6ee5dbc0a79fd31bc78b5595a739dc48979"
+    }
+  },
+  "workspace": {
+    "packageJson": {
+      "dependencies": [
+        "npm:@supabase/supabase-js@^2.120.0",
+        "npm:@vitejs/plugin-react@^4.3.4",
+        "npm:livekit-client@^2.26.3",
+        "npm:react-dom@^18.3.1",
+        "npm:react@^18.3.1",
+        "npm:vite@^5.4.11"
+      ]
+    }
+  }
+}

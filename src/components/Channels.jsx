@@ -1,20 +1,32 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { can, roleTag, unseenIn, useStore } from '../store.jsx'
+import { can, roleTag, roleTagClass, unseenIn, useStore } from '../store.jsx'
 import { Avatar, CAN_AUTOFOCUS, EmojiPicker, Modal, MessageText, QUICK_REACTIONS, dayLabel, fmtTime, insertAtCursor, mentionAtCursor, useConfirm } from './ui.jsx'
-import { IconCheck, IconChecks, IconHash, IconLock, IconMoreVertical, IconPlus, IconSmile, IconX } from './Icons.jsx'
+import { IconBuilding, IconCheck, IconChecks, IconHash, IconLock, IconMoreVertical, IconPlus, IconSmile, IconStar, IconX } from './Icons.jsx'
 
 /** Teammates can delete their own messages for this long; the owner can delete any message, any time. */
 const DELETE_WINDOW_MS = 5 * 60 * 60 * 1000
 const EDIT_WINDOW_MS = 15 * 60 * 1000 // matches edit_message() in 0016_edit_messages.sql
 
-/** Members who can read a channel (private channels: the owner + teammates allowed to manage channels). */
-const audienceOf = (ws, channel) =>
-  ws.members.filter((m) => !channel.private || m.role === 'owner' || m.perms?.manageChannels)
+/** Members who can read a channel: same rule as public.channel_visible() (migration 0024).
+ * Work: everyone. Founders: the founders and the client. Others: never the client; private ones for
+ * the owner + teammates allowed to manage channels. */
+const audienceOf = (ws, channel) => ws.members.filter((m) => {
+  if (channel.kind === 'work') return true
+  if (channel.kind === 'founders') return m.role === 'owner' || m.role === 'client'
+  if (m.role === 'client') return false
+  return !channel.private || m.role === 'owner' || m.perms?.manageChannels
+})
 
-export default function Channels({ ws }) {
+/** Work and Founders (client workspaces) show as names, not #slugs. */
+export const channelLabel = (c) => (c?.kind === 'work' ? 'Work' : c?.kind === 'founders' ? 'Founders' : c?.name)
+const ChannelIcon = ({ c, size = 15 }) =>
+  c.kind === 'work' ? <IconBuilding size={size} /> : c.kind === 'founders' ? <IconStar size={size} /> : c.private ? <IconLock size={size - 1} /> : <IconHash size={size} />
+
+/** `only`: 'work' | 'founders' shows just that channel, with no channel list (the client's tabs). */
+export default function Channels({ ws, only }) {
   const { state, dispatch } = useStore()
   const me = state.me.id
-  const [activeId, setActiveId] = useState(ws.channels[0]?.id)
+  const [activeId, setActiveId] = useState(() => (only ? ws.channels.find((c) => c.kind === only)?.id : (ws.channels.find((c) => c.kind === 'work') || ws.channels[0])?.id))
   const [creating, setCreating] = useState(false)
   const [text, setText] = useState('')
   const [menuFor, setMenuFor] = useState(null) // message id whose ⋮ menu is open
@@ -34,10 +46,11 @@ export default function Channels({ ws }) {
   const [confirmNode, ask] = useConfirm()
   const endRef = useRef(null)
 
-  const channel = ws.channels.find((c) => c.id === activeId) || ws.channels[0]
+  const channel = only ? ws.channels.find((c) => c.kind === only) : (ws.channels.find((c) => c.id === activeId) || ws.channels[0])
   const manage = can(ws, 'manageChannels')
   const isOwner = ws.myRole === 'owner'
-  const canRename = can(ws, 'renameChannels') || manage
+  const special = channel && channel.kind !== 'normal' // Work and Founders keep their name and can't be deleted
+  const canRename = (can(ws, 'renameChannels') || manage) && !special
 
   // re-render every 30s so Delete disappears once a message passes 5 hours
   const [now, setNow] = useState(Date.now())
@@ -187,7 +200,7 @@ export default function Channels({ ws }) {
 
   return (
     <>
-      <aside className="chan-side">
+      {!only && <aside className="chan-side">
         <div className="row" style={{ justifyContent: 'space-between', padding: '0 6px 8px' }}>
           <span className="eyebrow">Channels</span>
           {manage && <button className="icon-btn" title="New channel" aria-label="New channel" onClick={() => setCreating(true)}><IconPlus size={16} /></button>}
@@ -196,35 +209,35 @@ export default function Channels({ ws }) {
           const unread = c.id === channel?.id ? 0 : unseenByMe(c)
           return (
             <button key={c.id} className={`chan-btn ${c.id === channel?.id ? 'active' : ''} ${unread ? 'unread' : ''}`} onClick={() => setActiveId(c.id)}>
-              <span className="hash">{c.private ? <IconLock size={14} /> : <IconHash size={15} />}</span>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
+              <span className="hash"><ChannelIcon c={c} /></span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{channelLabel(c)}</span>
               {unread > 0 && <span className="unread-ct" title={`${unread} unread`}>{unread}</span>}
             </button>
           )
         })}
         {manage && <button className="chan-btn" onClick={() => setCreating(true)} style={{ color: 'var(--blue)', fontWeight: 600 }}><span className="hash"><IconPlus size={15} /></span><span>Add channel</span></button>}
-      </aside>
+      </aside>}
 
       {channel ? (
         <section className="chat">
           <div className="chat-head">
             <div style={{ minWidth: 0 }}>
               <div className="chan-title">
-                <h3>{channel.private ? <IconLock size={18} /> : <IconHash size={19} />}<span>{channel.name}</span></h3>
-                {(canRename || manage) && (
+                <h3><ChannelIcon c={channel} size={19} /><span>{channelLabel(channel)}</span></h3>
+                {(canRename || (manage && !special)) && (
                   <span className="chan-menu">
                     <button className="chan-dots" aria-label="Channel options" aria-haspopup="menu" aria-expanded={chanMenu}
                       onClick={() => setChanMenu((v) => !v)}><IconMoreVertical size={17} /></button>
                     {chanMenu && (
                       <div className="menu" role="menu">
                         {canRename && <button role="menuitem" onClick={() => { setChanMenu(false); setRenaming(true) }}>Rename</button>}
-                        {manage && <button role="menuitem" className="danger" onClick={() => { setChanMenu(false); deleteChannel() }}>Delete</button>}
+                        {manage && !special && <button role="menuitem" className="danger" onClick={() => { setChanMenu(false); deleteChannel() }}>Delete</button>}
                       </div>
                     )}
                   </span>
                 )}
               </div>
-              <p>{channel.topic || 'No topic'}{channel.private ? ' · Private' : ''}</p>
+              <p>{channel.topic || 'No topic'}{channel.kind === 'founders' ? ' · Only you and the founders' : channel.private ? ' · Private' : ''}</p>
             </div>
           </div>
 
@@ -232,7 +245,7 @@ export default function Channels({ ws }) {
             {channel.messages.length === 0 && (
               <div className="muted" style={{ margin: 'auto', textAlign: 'center' }}>
                 <div style={{ font: '400 40px/1 var(--display)', color: 'var(--blue)', textTransform: 'uppercase' }}>Say hello</div>
-                <p>This is the very beginning of #{channel.name}.</p>
+                <p>This is the very beginning of {special ? channelLabel(channel) : `#${channel.name}`}.</p>
               </div>
             )}
             {channel.messages.map((m, i) => {
@@ -240,7 +253,7 @@ export default function Channels({ ws }) {
               const mine = m.userId === me
               const others = audience.filter((a) => a.userId !== m.userId)
               const seen = m.reads.filter((r) => others.some((o) => o.userId === r.userId)).length
-              const showMenu = true // Reply is always there
+              const showMenu = !m.pending // Reply is always there (once it's saved)
               const quoted = m.replyTo && channel.messages.find((x) => x.id === m.replyTo)
               const isFirstNew = divider?.channelId === channel.id && divider.messageId === m.id
               const newDay = i === 0 || new Date(channel.messages[i - 1].at).toDateString() !== new Date(m.at).toDateString()
@@ -252,12 +265,12 @@ export default function Channels({ ws }) {
                     <span>{divider.count} new message{divider.count === 1 ? '' : 's'}</span>
                   </div>
                 )}
-                <div id={`m-${m.id}`} className={`msg ${mine ? 'mine' : 'theirs'} ${editing?.id === m.id ? 'editing' : ''} ${menuFor === m.id || reactFor?.id === m.id ? 'menu-open' : ''} ${m.reactions.length ? 'has-reacts' : ''} ${i < 2 ? 'near-top' : ''}`}>
+                <div id={`m-${m.id}`} className={`msg ${mine ? 'mine' : 'theirs'} ${editing?.id === m.id ? 'editing' : ''} ${menuFor === m.id || reactFor?.id === m.id ? 'menu-open' : ''} ${m.reactions.length ? 'has-reacts' : ''} ${i < 2 ? 'near-top' : ''} ${m.pending ? 'pending' : ''}`}>
                   {!mine && <Avatar user={u} />}
                   <div className="bubble">
                     <div className="meta">
                       {!mine && <b>{u?.name || 'Former member'}</b>}
-                      {!mine && (() => { const mem = ws.members.find((x) => x.userId === m.userId); const t = mem && roleTag(ws, mem); return t && <span className={`role-tag ${t === 'Founder' ? 'founder' : 'cofounder'}`}>{t}</span> })()}
+                      {!mine && (() => { const mem = ws.members.find((x) => x.userId === m.userId); const t = mem && roleTag(ws, mem); return t && <span className={`role-tag ${roleTagClass(t)}`}>{t}</span> })()}
                       {showMenu && (
                         <span className="msg-menu">
                           <button className="msg-dots" aria-label="Message options" aria-haspopup="menu" aria-expanded={menuFor === m.id}
@@ -288,7 +301,7 @@ export default function Channels({ ws }) {
                     </div>
                     {m.reactions.length > 0 && <Reactions reactions={m.reactions} me={me} users={state.users} onToggle={(e) => react(m.id, e)} />}
                   </div>
-                  <span className="react-wrap">
+                  {!m.pending && <span className="react-wrap">
                     <button className="react-btn" aria-label="React to message" title="React" aria-expanded={reactFor?.id === m.id}
                       onClick={() => setReactFor(reactFor?.id === m.id ? null : { id: m.id, full: false })}><IconSmile size={17} /></button>
                     {reactFor?.id === m.id && (
@@ -305,7 +318,7 @@ export default function Channels({ ws }) {
                           </div>
                         )
                     )}
-                  </span>
+                  </span>}
                 </div>
                 </Fragment>
               )
@@ -359,7 +372,7 @@ export default function Channels({ ws }) {
                   }
                   if (e.key === 'Enter' && !e.shiftKey) send(e); else if (e.key === 'Escape') { if (editing) cancelEdit(); else setReplyTo(null) }
                 }}
-                placeholder={`Message #${channel.name} · @ to mention`}
+                placeholder={`Message ${special ? channelLabel(channel) : `#${channel.name}`} · @ to mention`}
               />
               <button className="btn blue sm" type="submit" disabled={!text.trim()}>{editing ? 'Save' : 'Send'}</button>
             </form>

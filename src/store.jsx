@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { SUPABASE_KEY, SUPABASE_URL, supabase } from './lib/supabase.js'
 import { disablePush } from './lib/push.js'
 
@@ -28,6 +28,17 @@ export const STATUSES = [
   { key: 'done', label: 'Done' },
 ]
 
+/** Client workspaces (migration 0024) name the columns after the client's flow. */
+export const CLIENT_STATUSES = [
+  { key: 'todo', label: 'To do' },
+  { key: 'doing', label: 'In progress' },
+  { key: 'review', label: 'Review / Revisions' },
+  { key: 'done', label: 'Delivered' },
+]
+export const statusesFor = (ws) => (ws?.isClientWs ? CLIENT_STATUSES : STATUSES)
+/** In a client workspace only founders put work in Review or Delivered (the client approves via review). */
+export const canSetStatus = (ws, status) => !ws?.isClientWs || ws.myRole === 'owner' || (status !== 'review' && status !== 'done')
+
 export const PRIORITIES = ['low', 'medium', 'high', 'urgent']
 
 export const initials = (nameOrEmail = '?') => {
@@ -46,7 +57,7 @@ export const unreadDms = (dms, uid, from, wsId) =>
   dms.filter((d) => d.to === uid && !d.readAt && (!from || d.from === from) && (!wsId || d.ws === wsId)).length
 
 /** People shown in a workspace's Inbox: that workspace's members (not everyone you work with elsewhere). */
-export const inboxPeopleIds = (ws, uid) => new Set((ws?.members || []).map((m) => m.userId).filter((id) => id !== uid))
+export const inboxPeopleIds = (ws, uid) => new Set((ws?.members || []).filter((m) => m.role !== 'client').map((m) => m.userId).filter((id) => id !== uid)) // clients use their Founders channel
 /** Unread private messages from this workspace's members. */
 export const unreadDmsIn = (ws, dms, uid) => { const ids = inboxPeopleIds(ws, uid); return dms.filter((d) => d.ws === ws?.id && d.to === uid && !d.readAt && ids.has(d.from)).length }
 /** Private messages are per workspace: only the ones sent in this workspace. */
@@ -64,9 +75,10 @@ export const lastSeenLabel = (ms) => {
   return `Last seen ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
 }
 
-/** 'Founder' (created the workspace), 'Co-founder' (made one by the founder) or null for teammates. */
+/** 'Founder' (created the workspace), 'Co-founder' (made one by the founder), 'Client' (0024) or null for teammates. */
 export const roleTag = (ws, member) =>
-  member.userId === ws.ownerId ? 'Founder' : member.role === 'owner' ? 'Co-founder' : null
+  member.userId === ws.ownerId ? 'Founder' : member.role === 'owner' ? 'Co-founder' : member.role === 'client' ? 'Client' : null
+export const roleTagClass = (t) => (t === 'Founder' ? 'founder' : t === 'Client' ? 'client' : 'cofounder')
 
 /** Can the signed-in user edit (and change the status of) this task? */
 export const canEditTask = (ws) => can(ws, 'editAllTasks')
@@ -92,13 +104,31 @@ const PROFILE_COLS = 'id, full_name, email, username, is_owner, is_founder'
 async function callMemberFn(body) {
   const { data, error } = await supabase.functions.invoke('manage-member', { body })
   if (error) {
-    let msg = error.message
-    try { msg = (await error.context.json()).error || msg } catch { /* not JSON */ }
-    if (/Failed to send|FunctionsFetchError|not found/i.test(msg)) msg = 'The teammate-login function isn’t deployed yet.'
+    let msg = null
+    try { msg = (await error.context.json()).error || null } catch { /* not JSON */ }
+    if (!msg) msg = /Failed to send|FunctionsFetchError|not found/i.test(error.message) ? 'The teammate-login function isn’t deployed yet.' : error.message
     throw new Error(msg)
   }
   return data
 }
+
+const tsOf = (t) => (t ? new Date(t).getTime() : null)
+const MSG_COLS = 'id, channel_id, user_id, body, created_at, edited_at, reply_to'
+const toMessage = (m, reads = [], reactions = []) => ({ id: m.id, userId: m.user_id, text: m.body, at: tsOf(m.created_at), editedAt: tsOf(m.edited_at), replyTo: m.reply_to || null, reads, reactions })
+const toTask = (t) => ({
+  id: t.id, title: t.title, desc: t.description, assigneeId: t.assignee_id, status: t.status,
+  priority: t.priority, start: t.start_date || '', due: t.due_date || '', createdBy: t.created_by,
+  startedAt: tsOf(t.started_at), doneAt: tsOf(t.done_at),
+})
+const DM_COLS = 'id, workspace_id, sender_id, recipient_id, body, created_at, read_at, edited_at, reply_to'
+const toDm = (r) => ({ id: r.id, ws: r.workspace_id, from: r.sender_id, to: r.recipient_id, text: r.body, at: tsOf(r.created_at), readAt: tsOf(r.read_at), editedAt: tsOf(r.edited_at), replyTo: r.reply_to || null })
+/** Put `item` in `list` (replacing the one with the same id), keeping `cmp` order. */
+const upsert = (list, item, cmp) => { const next = [...list.filter((x) => x.id !== item.id), item]; return cmp ? next.sort(cmp) : next }
+/** Change messages in a workspace without touching the rest. */
+const mapMessages = (w, fn) => w && { ...w, channels: w.channels.map((c) => { let hit = false; const messages = c.messages.map((m) => { const n = fn(m, c); if (n !== m) hit = true; return n }); return hit ? { ...c, messages } : c }) }
+const byInvoiceOrder = (a, b) => (b.issueDate || '').localeCompare(a.issueDate || '') || (b.number || '').localeCompare(a.number || '')
+const byName = (x, y) => x.name.localeCompare(y.name)
+const bySpent = (x, y) => (y.spentOn || '').localeCompare(x.spentOn || '')
 
 function toWorkspace(row, uid, { members, channels, messages, tasks, reads, reactions = [] }) {
   const readsByMsg = {}
@@ -107,7 +137,7 @@ function toWorkspace(row, uid, { members, channels, messages, tasks, reads, reac
   reads.forEach((r) => (readsByMsg[r.message_id] ||= []).push({ userId: r.user_id, at: new Date(r.seen_at).getTime() }))
   const byChannel = {}
   ;[...messages].reverse().forEach((m) => {
-    ;(byChannel[m.channel_id] ||= []).push({ id: m.id, userId: m.user_id, text: m.body, at: new Date(m.created_at).getTime(), editedAt: m.edited_at ? new Date(m.edited_at).getTime() : null, replyTo: m.reply_to || null, reads: readsByMsg[m.id] || [], reactions: (reactsByMsg[m.id] || []).sort((a, b) => a.at - b.at) })
+    ;(byChannel[m.channel_id] ||= []).push(toMessage(m, readsByMsg[m.id] || [], (reactsByMsg[m.id] || []).sort((a, b) => a.at - b.at)))
   })
   return {
     id: row.id,
@@ -117,12 +147,10 @@ function toWorkspace(row, uid, { members, channels, messages, tasks, reads, reac
     myRole: members.find((m) => m.user_id === uid)?.role || null,
     myPerms: members.find((m) => m.user_id === uid)?.perms || {},
     members: members.map((m) => ({ userId: m.user_id, role: m.role, perms: m.perms || {}, status: 'active', joinedAt: m.joined_at })),
-    channels: channels.map((c) => ({ id: c.id, name: c.name, topic: c.topic, private: c.is_private, messages: byChannel[c.id] || [] })),
-    tasks: tasks.map((t) => ({
-      id: t.id, title: t.title, desc: t.description, assigneeId: t.assignee_id, status: t.status,
-      priority: t.priority, start: t.start_date || '', due: t.due_date || '', createdBy: t.created_by,
-      startedAt: t.started_at ? new Date(t.started_at).getTime() : null,
-    })),
+    // a client workspace (migration 0024): it has a client member and Work / Founders channels
+    isClientWs: members.some((m) => m.role === 'client'),
+    channels: channels.map((c) => ({ id: c.id, name: c.name, topic: c.topic, private: c.is_private, kind: c.kind || 'normal', messages: byChannel[c.id] || [] })),
+    tasks: tasks.map(toTask),
   }
 }
 
@@ -131,6 +159,7 @@ const msOf = (t) => (t ? new Date(t).getTime() : null)
 const toClient = (r) => ({
   id: r.id, name: r.name, company: r.company || '', email: r.email || '', phone: r.phone || '', address: r.address || '',
   gstin: r.gstin || '', notes: r.notes || '', createdAt: msOf(r.created_at),
+  userId: r.user_id || null, workspaceId: r.workspace_id || null, hasLogin: !!r.user_id, // client portal (0024)
 })
 const toInvoice = (r) => ({
   id: r.id, number: r.number, clientId: r.client_id, billTo: r.bill_to || {}, billFrom: r.bill_from || {},
@@ -164,6 +193,7 @@ const friendly = (e) => {
   if (/invoices_number_key/.test(msg)) return 'That invoice number is already used. Pick another.'
   if (/business_profile_(logo|stamp|signature)_check/.test(msg)) return 'That image is too big. Try a smaller one.'
   if (/invoices_check/.test(msg)) return 'The due date can’t be before the issue date.'
+  if (/Only the founders can move a task/.test(msg)) return 'Only the founders can move a task to Review or Delivered in a client workspace.'
   if (/expenses_ends_check/.test(msg)) return 'The end month can’t be before the start month.'
   if (/relation "public.expenses" does not exist|expenses.*schema cache/i.test(msg)) return 'Finance isn’t set up yet: run migration 0023_expenses.sql in Supabase.'
   if (/row-level security|permission denied/i.test(msg)) return 'You don’t have permission to do that.'
@@ -185,7 +215,12 @@ const catchUp = (reload) => {
   }
 }
 const onReturn = (reload) => {
-  const vis = () => document.visibilityState === 'visible' && reload()
+  // realtime keeps up while the tab is open; after a short switch away nothing was missed
+  let hiddenAt = 0
+  const vis = () => {
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return }
+    if (Date.now() - hiddenAt > 15_000) reload()
+  }
   document.addEventListener('visibilitychange', vis)
   window.addEventListener('online', reload)
   return () => { document.removeEventListener('visibilitychange', vis); window.removeEventListener('online', reload) }
@@ -200,11 +235,14 @@ export function StoreProvider({ children }) {
     try { return localStorage.getItem('hq:active') } catch { return null }
   })
   const [active, setActive] = useState(null)
+  const activeStateRef = useRef(null)
+  activeStateRef.current = active
   const [team, setTeam] = useState([]) // owner only: every teammate across your workspaces
   const [dms, setDms] = useState([]) // Inbox: private messages you sent or received, oldest first
   const [contacts, setContacts] = useState([]) // Inbox: everyone you can message (share a workspace) + past chats
   const [events, setEvents] = useState([]) // Schedule: events you made or were invited to
   const [meetings, setMeetings] = useState([]) // Meetings: calls you started or were added to, newest first
+  const [clientInvoices, setClientInvoices] = useState([]) // a signed-in client: their own issued invoices
   const [billing, setBilling] = useState({ loaded: false, clients: [], invoices: [], profile: null, expenses: [] }) // Finance: founders only
   const [loaded, setLoaded] = useState(false)
   const [toast, setToast] = useState(null)
@@ -249,17 +287,17 @@ export function StoreProvider({ children }) {
   // Inbox: only your own conversations come back (row-level security)
   const loadInbox = useCallback(async () => {
     if (!uid) return
-    const [people, rows] = await Promise.all([
-      supabase.from('profiles').select(PROFILE_COLS).neq('id', uid).order('full_name'),
-      supabase.from('direct_messages').select('id, workspace_id, sender_id, recipient_id, body, created_at, read_at, edited_at, reply_to').order('created_at', { ascending: false }).limit(3000),
-    ].map((p) => p.then(must)))
-    const list = people.map(profileToUser)
-    // last seen times (optional: the column arrives with migration 0013)
-    const { data: seen } = await supabase.from('profiles').select('id, last_seen_at').neq('id', uid)
-    seen?.forEach((r) => { const u = list.find((x) => x.id === r.id); if (u) u.lastSeen = r.last_seen_at ? new Date(r.last_seen_at).getTime() : null })
+    // last_seen_at comes with migration 0013: ask for it in the same query, without it if missing
+    const people = supabase.from('profiles').select(`${PROFILE_COLS}, last_seen_at`).neq('id', uid).order('full_name')
+      .then(must).catch(() => supabase.from('profiles').select(PROFILE_COLS).neq('id', uid).order('full_name').then(must))
+    const [rows, peopleRows] = await Promise.all([
+      supabase.from('direct_messages').select(DM_COLS).order('created_at', { ascending: false }).limit(3000).then(must),
+      people,
+    ])
+    const list = peopleRows.map(profileToUser)
     setContacts(list)
     setUsers((u) => { const next = { ...u }; list.forEach((x) => (next[x.id] = x)); return next })
-    setDms(rows.reverse().map((r) => ({ id: r.id, ws: r.workspace_id, from: r.sender_id, to: r.recipient_id, text: r.body, at: new Date(r.created_at).getTime(), readAt: r.read_at ? new Date(r.read_at).getTime() : null, editedAt: r.edited_at ? new Date(r.edited_at).getTime() : null, replyTo: r.reply_to || null })))
+    setDms(rows.reverse().map(toDm))
   }, [uid])
 
   // Online/offline: a live presence channel for the green dots, plus "here"/"away" for the
@@ -372,15 +410,42 @@ export function StoreProvider({ children }) {
     loadBilling().catch(() => setBilling((b) => ({ ...b, loaded: true }))) // optional until migration 0022 is applied
     let timer
     const reload = () => { clearTimeout(timer); timer = setTimeout(() => loadBilling().catch(() => {}), 150) }
+    // apply each change to what's on screen instead of downloading everything again
+    const apply = (key, map, cmp) => (p) => {
+      if (p.eventType === 'DELETE') { const id = p.old?.id; if (id) setBilling((b) => ({ ...b, [key]: b[key].filter((x) => x.id !== id) })); return }
+      const item = map(p.new)
+      setBilling((b) => ({ ...b, [key]: upsert(b[key], item, cmp) }))
+    }
+    // the profile holds the logo, stamp and signature images: fetch just that row
+    const reloadProfile = () => supabase.from('business_profile').select('*').eq('id', 1).maybeSingle()
+      .then(({ data }) => data && setBilling((b) => ({ ...b, profile: toProfile(data) })), () => {})
     const ch = supabase.channel(`billing:${uid}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'clients' }, reload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'invoices' }, reload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'business_profile' }, reload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'clients' }, apply('clients', toClient, byName))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'invoices' }, apply('invoices', toInvoice, byInvoiceOrder))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'business_profile' }, reloadProfile)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, apply('expenses', toExpense, bySpent))
       .subscribe(catchUp(reload))
     const off = onReturn(reload)
     return () => { clearTimeout(timer); off(); supabase.removeChannel(ch) }
   }, [uid, isFounder, loadBilling])
+
+  // a client's own issued invoices (row-level security returns only theirs)
+  const isClient = !!me?.isClient
+  const loadClientInvoices = useCallback(async () => {
+    const rows = must(await supabase.from('invoices').select('*').order('issue_date', { ascending: false }).limit(1000))
+    setClientInvoices(rows.map(toInvoice))
+  }, [])
+  useEffect(() => {
+    if (!uid || !isClient) { setClientInvoices([]); return }
+    loadClientInvoices().catch(() => {})
+    let timer
+    const reload = () => { clearTimeout(timer); timer = setTimeout(() => loadClientInvoices().catch(() => {}), 200) }
+    const ch = supabase.channel(`client-invoices:${uid}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'invoices' }, reload)
+      .subscribe(catchUp(reload))
+    const off = onReturn(reload)
+    return () => { clearTimeout(timer); off(); supabase.removeChannel(ch) }
+  }, [uid, isClient, loadClientInvoices])
 
   // Inbox live updates
   useEffect(() => {
@@ -388,10 +453,19 @@ export function StoreProvider({ children }) {
     loadInbox().catch((e) => setToast(friendly(e)))
     let timer
     const reload = () => { clearTimeout(timer); timer = setTimeout(() => loadInbox().catch(() => {}), 150) }
+    const apply = (p) => {
+      if (p.eventType === 'DELETE') { const id = p.old?.id; if (id) setDms((d) => d.filter((x) => x.id !== id)); return }
+      const dm = toDm(p.new)
+      setDms((d) => {
+        // my own message: replace the "sending" copy shown while it was on its way
+        const rest = d.filter((x) => x.id !== dm.id && !(x.pending && x.from === dm.from && x.to === dm.to && x.text === dm.text))
+        return [...rest, dm].sort((a, b) => a.at - b.at)
+      })
+    }
     const ch = supabase.channel(`inbox:${uid}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${uid}` }, reload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages', filter: `sender_id=eq.${uid}` }, reload)
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'direct_messages' }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${uid}` }, apply)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages', filter: `sender_id=eq.${uid}` }, apply)
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'direct_messages' }, apply)
       .subscribe(catchUp(reload))
     const off = onReturn(reload)
     return () => { clearTimeout(timer); off(); supabase.removeChannel(ch) }
@@ -402,8 +476,8 @@ export function StoreProvider({ children }) {
     const [ws, members, channels, messages, tasks, reads, reactions] = await Promise.all([
       supabase.from('workspaces').select('id, name, description, owner_id').eq('id', id).maybeSingle(),
       supabase.from('workspace_members').select(`user_id, role, perms, joined_at, profile:profiles(${PROFILE_COLS})`).eq('workspace_id', id).order('joined_at'),
-      supabase.from('channels').select('id, name, topic, is_private, created_at').eq('workspace_id', id).order('created_at'),
-      supabase.from('messages').select('id, channel_id, user_id, body, created_at, edited_at, reply_to').eq('workspace_id', id).order('created_at', { ascending: false }).limit(500),
+      supabase.from('channels').select('*').eq('workspace_id', id).order('created_at'),
+      supabase.from('messages').select(MSG_COLS).eq('workspace_id', id).order('created_at', { ascending: false }).limit(500),
       supabase.from('tasks').select('*').eq('workspace_id', id).order('created_at'),
       supabase.from('message_reads').select('message_id, user_id, seen_at').eq('workspace_id', id).order('seen_at', { ascending: false }).limit(10000),
       supabase.from('message_reactions').select('message_id, user_id, emoji, created_at').eq('workspace_id', id).limit(10000),
@@ -427,6 +501,9 @@ export function StoreProvider({ children }) {
         const profile = must(await supabase.from('profiles').select(PROFILE_COLS).eq('id', uid).single())
         if (cancelled) return
         const user = profileToUser(profile)
+        // a client login (migration 0024): only their own workspace, Work / Founders, tasks, invoices
+        const { data: asClient } = await supabase.from('workspace_members').select('workspace_id').eq('user_id', uid).eq('role', 'client').limit(1)
+        user.isClient = !!asClient?.length
         setMe(user)
         setUsers((u) => ({ ...u, [user.id]: user }))
         const list = await loadWorkspaces()
@@ -452,8 +529,58 @@ export function StoreProvider({ children }) {
     }
     const filter = `workspace_id=eq.${activeWorkspaceId}`
     const channel = supabase.channel(`ws:${activeWorkspaceId}`)
+    const wsId = activeWorkspaceId
+    const edit = (fn) => setActive((w) => (w && w.id === wsId ? fn(w) : w))
+    // tasks: apply at once, then re-read just the task list (who can see what can change with it)
+    let taskTimer
+    const reloadTasks = () => {
+      clearTimeout(taskTimer)
+      taskTimer = setTimeout(() => supabase.from('tasks').select('*').eq('workspace_id', wsId).order('created_at')
+        .then(({ data }) => data && edit((w) => ({ ...w, tasks: data.map(toTask) })), () => {}), 400)
+    }
+    const handlers = {
+      messages: (p) => {
+        if (p.eventType === 'DELETE') { const id = p.old?.id; if (id) edit((w) => ({ ...w, channels: w.channels.map((c) => (c.messages.some((m) => m.id === id) ? { ...c, messages: c.messages.filter((m) => m.id !== id) } : c)) })); return }
+        const row = p.new
+        if (!activeStateRef.current?.channels.some((c) => c.id === row.channel_id)) { reload(); return } // a channel we don't have yet
+        edit((w) => ({
+          ...w,
+          channels: w.channels.map((c) => {
+            if (c.id !== row.channel_id) return c
+            const old = c.messages.find((m) => m.id === row.id)
+            if (old) return { ...c, messages: c.messages.map((m) => (m.id === row.id ? toMessage(row, m.reads, m.reactions) : m)) }
+            // my own message: replace the "sending" copy
+            const rest = c.messages.filter((m) => !(m.pending && m.userId === row.user_id && m.text === row.body))
+            return { ...c, messages: [...rest, toMessage(row)].sort((a, b) => a.at - b.at) }
+          }),
+        }))
+      },
+      message_reads: (p) => {
+        const r = p.eventType === 'DELETE' ? p.old : p.new
+        if (!r?.message_id) return
+        edit((w) => mapMessages(w, (m) => {
+          if (m.id !== r.message_id) return m
+          const rest = m.reads.filter((x) => x.userId !== r.user_id)
+          return { ...m, reads: p.eventType === 'DELETE' ? rest : [...rest, { userId: r.user_id, at: tsOf(r.seen_at) || Date.now() }] }
+        }))
+      },
+      message_reactions: (p) => {
+        const r = p.eventType === 'DELETE' ? p.old : p.new
+        if (!r?.message_id) return
+        edit((w) => mapMessages(w, (m) => {
+          if (m.id !== r.message_id) return m
+          const rest = m.reactions.filter((x) => x.userId !== r.user_id)
+          return { ...m, reactions: p.eventType === 'DELETE' ? rest : [...rest, { userId: r.user_id, emoji: r.emoji, at: tsOf(r.created_at) || Date.now() }].sort((a, b) => a.at - b.at) }
+        }))
+      },
+      tasks: (p) => {
+        if (p.eventType === 'DELETE') { const id = p.old?.id; if (id) edit((w) => ({ ...w, tasks: w.tasks.filter((t) => t.id !== id) })) }
+        else { const t = toTask(p.new); edit((w) => ({ ...w, tasks: w.tasks.some((x) => x.id === t.id) ? w.tasks.map((x) => (x.id === t.id ? t : x)) : [...w.tasks, t] })) }
+        reloadTasks()
+      },
+    }
     ;['messages', 'message_reads', 'message_reactions', 'tasks', 'channels', 'workspace_members'].forEach((table) =>
-      channel.on('postgres_changes', { event: '*', schema: 'public', table, filter }, reload)
+      channel.on('postgres_changes', { event: '*', schema: 'public', table, filter }, handlers[table] || reload)
     )
     channel.on('postgres_changes', { event: '*', schema: 'public', table: 'workspaces', filter: `id=eq.${activeWorkspaceId}` }, () => {
       reload()
@@ -461,7 +588,7 @@ export function StoreProvider({ children }) {
     })
     channel.subscribe(catchUp(reload))
     const off = onReturn(reload)
-    return () => { clearTimeout(timer); off(); supabase.removeChannel(channel) }
+    return () => { clearTimeout(timer); clearTimeout(taskTimer); off(); supabase.removeChannel(channel) }
   }, [uid, activeWorkspaceId, loadActive, loadWorkspaces])
 
   /* ---------- actions ---------- */
@@ -547,10 +674,16 @@ export function StoreProvider({ children }) {
         await refresh()
         return true
 
-      case 'postMessage':
-        must(await supabase.from('messages').insert({ workspace_id: wsId, channel_id: a.channelId, user_id: uid, body: a.text, reply_to: a.replyTo || null }))
-        await refresh()
+      case 'postMessage': {
+        // show it straight away; swap in the saved copy when the server answers
+        const tmp = { id: `tmp-${Date.now()}-${Math.random().toString(36).slice(2)}`, userId: uid, text: a.text, at: Date.now(), editedAt: null, replyTo: a.replyTo || null, reads: [], reactions: [], pending: true }
+        const put = (fn) => setActive((w) => w && { ...w, channels: w.channels.map((c) => (c.id === a.channelId ? { ...c, messages: fn(c.messages) } : c)) })
+        put((list) => [...list, tmp])
+        const { data: row, error } = await supabase.from('messages').insert({ workspace_id: wsId, channel_id: a.channelId, user_id: uid, body: a.text, reply_to: a.replyTo || null }).select(MSG_COLS).single()
+        if (error) { put((list) => list.filter((m) => m.id !== tmp.id)); throw error }
+        put((list) => (list.some((m) => m.id === row.id) ? list.filter((m) => m.id !== tmp.id) : list.map((m) => (m.id === tmp.id ? toMessage(row) : m))))
         return true
+      }
 
       case 'react': {
         // optimistic: show the change straight away, then confirm with the server
@@ -567,19 +700,20 @@ export function StoreProvider({ children }) {
             }),
           })),
         })
-        try {
-          const { error } = await supabase.rpc('react_to_message', { p_message: a.messageId, p_emoji: a.emoji })
-          if (error) throw error
-        } finally {
-          await refresh()
-        }
+        const { error } = await supabase.rpc('react_to_message', { p_message: a.messageId, p_emoji: a.emoji })
+        if (error) { await refresh(); throw error } // undo
         return true
       }
 
       case 'markRead': {
         const { data: n, error } = await supabase.rpc('mark_channel_read', { p_channel: a.channelId })
         if (error) return null // quiet: read receipts are best-effort
-        if (n > 0) await refresh()
+        if (n > 0) {
+          const now = Date.now()
+          setActive((w) => w && { ...w, channels: w.channels.map((c) => (c.id !== a.channelId ? c : {
+            ...c, messages: c.messages.map((m) => (m.userId === uid || m.pending || m.reads.some((r) => r.userId === uid) ? m : { ...m, reads: [...m.reads, { userId: uid, at: now }] })),
+          })) })
+        }
         return n
       }
 
@@ -592,20 +726,16 @@ export function StoreProvider({ children }) {
 
       case 'deleteMessage': {
         const rows = must(await supabase.from('messages').delete().eq('id', a.messageId).select('id'))
-        await refresh()
         if (!rows?.length) throw new Error('You can only delete your own messages, within 5 hours of sending.')
+        setActive((w) => w && { ...w, channels: w.channels.map((c) => ({ ...c, messages: c.messages.filter((m) => m.id !== a.messageId) })) })
         return true
       }
 
       case 'editMessage': {
         // optimistic, then the server checks it's yours and under 15 minutes old
         setActive((w) => w && { ...w, channels: w.channels.map((c) => ({ ...c, messages: c.messages.map((m) => (m.id === a.messageId ? { ...m, text: a.text.trim(), editedAt: Date.now() } : m)) })) })
-        try {
-          const { error } = await supabase.rpc('edit_message', { p_id: a.messageId, p_body: a.text })
-          if (error) throw error
-        } finally {
-          await refresh()
-        }
+        const { error } = await supabase.rpc('edit_message', { p_id: a.messageId, p_body: a.text })
+        if (error) { await refresh(); throw error } // undo
         return true
       }
 
@@ -615,44 +745,56 @@ export function StoreProvider({ children }) {
           title: t.title, description: t.desc || '', assignee_id: t.assigneeId || null, status: t.status,
           priority: t.priority, start_date: t.start || null, due_date: t.due || null,
         }
-        if (t.id) must(await supabase.from('tasks').update(row).eq('id', t.id))
-        else must(await supabase.from('tasks').insert({ ...row, workspace_id: wsId, created_by: uid }))
-        await refresh()
+        const setTasks = (fn) => setActive((w) => w && { ...w, tasks: fn(w.tasks) })
+        if (t.id) {
+          // edits show at once; undone if the server says no
+          const before = activeStateRef.current?.tasks.find((x) => x.id === t.id)
+          if (before) setTasks((list) => list.map((x) => (x.id === t.id ? { ...x, ...t } : x)))
+          const { data, error } = await supabase.from('tasks').update(row).eq('id', t.id).select('*')
+          if (error || !data?.length) {
+            if (before) setTasks((list) => list.map((x) => (x.id === t.id ? before : x)))
+            throw error || new Error('You don’t have permission to edit this task.')
+          }
+          setTasks((list) => list.map((x) => (x.id === t.id ? toTask(data[0]) : x)))
+        } else {
+          const saved = must(await supabase.from('tasks').insert({ ...row, workspace_id: wsId, created_by: uid }).select('*').single())
+          setTasks((list) => (list.some((x) => x.id === saved.id) ? list : [...list, toTask(saved)]))
+        }
         return true
       }
 
       case 'moveTask':
         // optimistic so drag-and-drop feels instant
         setActive((w) => w && { ...w, tasks: w.tasks.map((t) => (t.id === a.taskId ? { ...t, status: a.status } : t)) })
-        try {
+        {
           const { data, error } = await supabase.from('tasks').update({ status: a.status }).eq('id', a.taskId).select('id')
-          if (error) throw error
-          if (!data?.length) throw new Error('You don’t have permission to change task status.')
-        } finally {
-          await refresh()
+          if (error || !data?.length) { await refresh(); throw error || new Error('You don’t have permission to change task status.') } // undo
         }
         return true
 
       case 'startTask':
         // optimistic: the assignee sees it move to In progress straight away
         setActive((w) => w && { ...w, tasks: w.tasks.map((t) => (t.id === a.taskId ? { ...t, status: 'doing', startedAt: Date.now() } : t)) })
-        try {
+        {
           const { error } = await supabase.rpc('start_task', { p_task: a.taskId })
-          if (error) throw error
-        } finally {
-          await refresh()
+          if (error) { await refresh(); throw error } // undo
         }
         return true
 
-      case 'deleteTask':
-        must(await supabase.from('tasks').delete().eq('id', a.taskId))
-        await refresh()
+      case 'deleteTask': {
+        setActive((w) => w && { ...w, tasks: w.tasks.filter((t) => t.id !== a.taskId) })
+        const { error } = await supabase.from('tasks').delete().eq('id', a.taskId)
+        if (error) { await refresh(); throw error } // undo
         return true
+      }
 
       case 'sendDm': {
-        const row = must(await supabase.from('direct_messages').insert({ workspace_id: a.wsId, sender_id: uid, recipient_id: a.to, body: a.text, reply_to: a.replyTo || null })
-          .select('id, created_at').single())
-        setDms((d) => d.some((x) => x.id === row.id) ? d : [...d, { id: row.id, ws: a.wsId, from: uid, to: a.to, text: a.text, at: new Date(row.created_at).getTime(), readAt: null, replyTo: a.replyTo || null }])
+        // show it straight away; swap in the saved copy when the server answers
+        const tmp = { id: `tmp-${Date.now()}-${Math.random().toString(36).slice(2)}`, ws: a.wsId, from: uid, to: a.to, text: a.text, at: Date.now(), readAt: null, editedAt: null, replyTo: a.replyTo || null, pending: true }
+        setDms((d) => [...d, tmp])
+        const { data: row, error } = await supabase.from('direct_messages').insert({ workspace_id: a.wsId, sender_id: uid, recipient_id: a.to, body: a.text, reply_to: a.replyTo || null }).select(DM_COLS).single()
+        if (error) { setDms((d) => d.filter((x) => x.id !== tmp.id)); throw error }
+        setDms((d) => (d.some((x) => x.id === row.id) ? d.filter((x) => x.id !== tmp.id) : d.map((x) => (x.id === tmp.id ? toDm(row) : x))))
         return true
       }
 
@@ -746,7 +888,7 @@ export function StoreProvider({ children }) {
           ? must(await supabase.from('clients').update(row).eq('id', c.id).select('*').single())
           : must(await supabase.from('clients').insert(row).select('*').single())
         const client = toClient(saved)
-        setBilling((b) => ({ ...b, clients: [...b.clients.filter((x) => x.id !== client.id), client].sort((x, y) => x.name.localeCompare(y.name)) }))
+        setBilling((b) => ({ ...b, clients: upsert(b.clients, client, byName) }))
         return client
       }
 
@@ -767,7 +909,7 @@ export function StoreProvider({ children }) {
           ? must(await supabase.from('expenses').update(row).eq('id', e.id).select('*').single())
           : must(await supabase.from('expenses').insert(row).select('*').single())
         const exp = toExpense(saved)
-        setBilling((b) => ({ ...b, expenses: [exp, ...b.expenses.filter((x) => x.id !== exp.id)].sort((x, y) => y.spentOn.localeCompare(x.spentOn)) }))
+        setBilling((b) => ({ ...b, expenses: upsert(b.expenses, exp, bySpent) }))
         return exp
       }
 
@@ -775,6 +917,44 @@ export function StoreProvider({ children }) {
         must(await supabase.from('expenses').delete().eq('id', a.id))
         setBilling((b) => ({ ...b, expenses: b.expenses.filter((x) => x.id !== a.id) }))
         return true
+
+      /* ---------- Clients: logins and the client portal (0024) ---------- */
+      case 'createClient': {
+        const r = await callMemberFn({ action: 'createClient', client: a.client, email: a.email, password: a.password, clientId: a.clientId || null })
+        const client = toClient(r.client)
+        setBilling((b) => ({ ...b, clients: upsert(b.clients, client, byName) }))
+        await loadWorkspaces()
+        return { client, workspaceId: r.workspaceId, email: r.email }
+      }
+
+      case 'clientPassword':
+        await callMemberFn({ action: 'clientPassword', clientId: a.clientId, password: a.password })
+        return true
+
+      case 'removeClientLogin':
+        await callMemberFn({ action: 'removeClientLogin', clientId: a.clientId })
+        setBilling((b) => ({ ...b, clients: b.clients.map((c) => (c.id === a.clientId ? { ...c, userId: null, hasLogin: false } : c)) }))
+        if (activeRef.current) await refresh().catch(() => {})
+        return true
+
+      case 'removeClient': {
+        const c = billing.clients.find((x) => x.id === a.clientId)
+        await callMemberFn({ action: 'removeClient', clientId: a.clientId, deleteWorkspace: a.deleteWorkspace !== false })
+        setBilling((b) => ({ ...b, clients: b.clients.filter((x) => x.id !== a.clientId), invoices: b.invoices.map((i) => (i.clientId === a.clientId ? { ...i, clientId: null } : i)) }))
+        const list = await loadWorkspaces()
+        if (c?.workspaceId && a.deleteWorkspace !== false && activeRef.current === c.workspaceId) { setActive(null); setActiveId(list[0]?.id || null) }
+        return true
+      }
+
+      case 'reviewTask': {
+        // the client approves (→ Delivered) or asks for revisions (→ In progress, note posted in Work)
+        const status = a.approve ? 'done' : 'doing'
+        const before = activeStateRef.current?.tasks.find((t) => t.id === a.taskId)
+        setActive((w) => w && { ...w, tasks: w.tasks.map((t) => (t.id === a.taskId ? { ...t, status, doneAt: a.approve ? Date.now() : null } : t)) })
+        const { error } = await supabase.rpc('client_review_task', { p_task: a.taskId, p_approve: !!a.approve, p_note: a.note || '' })
+        if (error) { if (before) setActive((w) => w && { ...w, tasks: w.tasks.map((t) => (t.id === a.taskId ? before : t)) }); throw error }
+        return status
+      }
 
       case 'nextInvoiceNumber':
         return must(await supabase.rpc('next_invoice_number'))
@@ -798,17 +978,15 @@ export function StoreProvider({ children }) {
           ? must(await supabase.from('invoices').update(row).eq('id', v.id).select('*').single())
           : must(await supabase.from('invoices').insert(row).select('*').single())
         const inv = toInvoice(saved)
-        setBilling((b) => ({ ...b, invoices: [inv, ...b.invoices.filter((x) => x.id !== inv.id)] }))
+        setBilling((b) => ({ ...b, invoices: upsert(b.invoices, inv, byInvoiceOrder) }))
         return inv
       }
 
       case 'setInvoiceStatus': {
         setBilling((b) => ({ ...b, invoices: b.invoices.map((i) => (i.id === a.id ? { ...i, status: a.status, paidAt: a.status === 'paid' ? Date.now() : null } : i)) }))
-        try {
-          must(await supabase.from('invoices').update({ status: a.status }).eq('id', a.id))
-        } finally {
-          await loadBilling().catch(() => {})
-        }
+        const { data, error } = await supabase.from('invoices').update({ status: a.status }).eq('id', a.id).select('*')
+        if (error || !data?.length) { await loadBilling().catch(() => {}); throw error || new Error('You don’t have permission to do that.') } // undo
+        setBilling((b) => ({ ...b, invoices: upsert(b.invoices, toInvoice(data[0]), byInvoiceOrder) }))
         return true
       }
 
@@ -863,18 +1041,24 @@ export function StoreProvider({ children }) {
     }
   }
 
-  const dispatch = async (a) => {
+  // one dispatch for the app's lifetime, and a context value that only changes when the data does,
+  // so pages don't re-render for unrelated things (a toast, a timer)
+  const performRef = useRef(perform)
+  performRef.current = perform
+  const dispatch = useCallback(async (a) => {
     try {
-      return await perform(a)
+      return await performRef.current(a)
     } catch (e) {
       setToast(friendly(e))
       return null
     }
-  }
+  }, [])
 
-  const state = { session, me, users, workspaces, activeWorkspaceId, team, loaded, dms, contacts, events, meetings, billing }
+  const state = useMemo(() => ({ session, me, users, workspaces, activeWorkspaceId, team, loaded, dms, contacts, events, meetings, billing, clientInvoices }),
+    [session, me, users, workspaces, activeWorkspaceId, team, loaded, dms, contacts, events, meetings, billing, clientInvoices])
+  const value = useMemo(() => ({ state, dispatch, active, say: setToast, online }), [state, dispatch, active, online])
   return (
-    <Ctx.Provider value={{ state, dispatch, active, say: setToast, online }}>
+    <Ctx.Provider value={value}>
       {children}
       {toast && <div className="toast" role="status">{toast}</div>}
     </Ctx.Provider>

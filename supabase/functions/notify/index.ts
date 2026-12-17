@@ -56,6 +56,18 @@ type Sub = { id: string; user_id: string; endpoint: string; p256dh: string; auth
 type Admin = any
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void }
 
+// Who can read a channel (same rule as public.channel_visible, migration 0024): Work is for
+// everyone in the workspace, Founders only for the founders and the client, other channels never
+// for a client, and private ones for owners and channel managers.
+type Chan = { is_private?: boolean | null; kind?: string | null }
+type Member = { role?: string | null; perms?: Record<string, unknown> | null }
+const canRead = (c: Chan | null | undefined, m: Member) => {
+  if (c?.kind === 'work') return true
+  if (c?.kind === 'founders') return m.role === 'owner' || m.role === 'client'
+  if (m.role === 'client') return false
+  return !c?.is_private || m.role === 'owner' || m.perms?.manageChannels === true
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors }) // browser preflight
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
@@ -93,15 +105,16 @@ Deno.serve(async (req) => {
   const pings: Ping[] = []
 
   if (type === 'message') {
+    // who can read a channel: same rule as public.channel_visible() in migration 0024
     const { data: m } = await admin.from('messages').select('id, channel_id, workspace_id, user_id, body, created_at').eq('id', id).maybeSingle()
     if (!m || !recent(m.created_at)) return json({ skipped: 'not found' })
     const [{ data: ch }, { data: members }] = await Promise.all([
-      admin.from('channels').select('name, is_private').eq('id', m.channel_id).single(),
+      admin.from('channels').select('name, is_private, kind').eq('id', m.channel_id).single(),
       admin.from('workspace_members').select('user_id, role, perms').eq('workspace_id', m.workspace_id),
     ])
     const audience = (members ?? [])
       .filter((x) => x.user_id !== m.user_id)
-      .filter((x) => !ch?.is_private || x.role === 'owner' || x.perms?.manageChannels === true)
+      .filter((x) => canRead(ch, x))
       .map((x) => x.user_id)
     const [sender] = await profiles([m.user_id])
     for (const p of await profiles(audience)) {
@@ -245,10 +258,10 @@ async function unreadThreads(admin: Admin, uid: string): Promise<Thread[]> {
   // channel messages they can read and haven't seen
   const { data: mems } = await admin.from('workspace_members').select('workspace_id, role, perms').eq('user_id', uid)
   if (mems?.length) {
-    const { data: chans } = await admin.from('channels').select('id, name, is_private, workspace_id').in('workspace_id', mems.map((m: { workspace_id: string }) => m.workspace_id))
-    const visible = (chans ?? []).filter((c: { is_private: boolean; workspace_id: string }) => {
+    const { data: chans } = await admin.from('channels').select('id, name, is_private, kind, workspace_id').in('workspace_id', mems.map((m: { workspace_id: string }) => m.workspace_id))
+    const visible = (chans ?? []).filter((c: Chan & { workspace_id: string }) => {
       const m = mems.find((x: { workspace_id: string }) => x.workspace_id === c.workspace_id)
-      return !c.is_private || m?.role === 'owner' || m?.perms?.manageChannels === true
+      return !!m && canRead(c, m)
     })
     if (visible.length) {
       const { data: msgs } = await admin.from('messages').select('id, channel_id, user_id, body, created_at')
