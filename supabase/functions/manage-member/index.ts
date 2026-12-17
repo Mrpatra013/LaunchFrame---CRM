@@ -218,7 +218,7 @@ Deno.serve(async (req) => {
         .insert({ name: wsName, description: `Client workspace for ${details.name}`.slice(0, 200), owner_id: founder }).select('id').single()
       if (wsErr || !ws) return undo(wsErr?.message ?? 'Could not create the workspace')
       wsId = ws.id
-      const owners = [...new Set([founder, callerId])].map((user_id) => ({ workspace_id: wsId, user_id, role: 'owner' }))
+      const owners = [...new Set([founder, callerId])].map((user_id) => ({ workspace_id: wsId, user_id, role: 'owner', perms: {} }))
       const { error: mErr } = await admin.from('workspace_members').insert([
         ...owners,
         { workspace_id: wsId, user_id: userId, role: 'client', perms: { viewTimeline: true, createTasks: true } },
