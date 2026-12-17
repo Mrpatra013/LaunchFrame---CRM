@@ -1866,7 +1866,6 @@ select.bd-field { appearance: none; padding-right: 34px; min-width: 150px; max-w
 .cl-pw .input { flex: 1; min-width: 0; }
 .cl-note { margin: 0; font-size: 12.5px; }
 .cl-remove-list { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13.5px; color: var(--ink-2); }
-.cl-remove-list li.keep { color: var(--ok); }
 .cl-send { margin: 0; display: grid; gap: 1px; border-radius: 12px; overflow: hidden; border: 1.5px solid var(--line); }
 .cl-send div { display: flex; justify-content: space-between; gap: 12px; padding: 12px 14px; background: var(--paper); }
 .cl-send dt { font: 600 10.5px var(--mono); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); flex: none; }

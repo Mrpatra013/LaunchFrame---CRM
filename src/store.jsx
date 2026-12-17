@@ -893,8 +893,10 @@ export function StoreProvider({ children }) {
       }
 
       case 'deleteClient':
+        // a client's invoices go with them
+        must(await supabase.from('invoices').delete().eq('client_id', a.id))
         must(await supabase.from('clients').delete().eq('id', a.id))
-        setBilling((b) => ({ ...b, clients: b.clients.filter((x) => x.id !== a.id), invoices: b.invoices.map((i) => (i.clientId === a.id ? { ...i, clientId: null } : i)) }))
+        setBilling((b) => ({ ...b, clients: b.clients.filter((x) => x.id !== a.id), invoices: b.invoices.filter((i) => i.clientId !== a.id) }))
         return true
 
       /* ---------- Finance: expenses ---------- */
@@ -932,17 +934,15 @@ export function StoreProvider({ children }) {
         return true
 
       case 'removeClientLogin':
-        await callMemberFn({ action: 'removeClientLogin', clientId: a.clientId })
-        setBilling((b) => ({ ...b, clients: b.clients.map((c) => (c.id === a.clientId ? { ...c, userId: null, hasLogin: false } : c)) }))
-        if (activeRef.current) await refresh().catch(() => {})
-        return true
-
       case 'removeClient': {
+        // removeClientLogin: login + workspace go. removeClient: also their invoices and the record.
         const c = billing.clients.find((x) => x.id === a.clientId)
-        await callMemberFn({ action: 'removeClient', clientId: a.clientId, deleteWorkspace: a.deleteWorkspace !== false })
-        setBilling((b) => ({ ...b, clients: b.clients.filter((x) => x.id !== a.clientId), invoices: b.invoices.map((i) => (i.clientId === a.clientId ? { ...i, clientId: null } : i)) }))
+        await callMemberFn({ action: a.type, clientId: a.clientId })
+        setBilling((b) => a.type === 'removeClient'
+          ? { ...b, clients: b.clients.filter((x) => x.id !== a.clientId), invoices: b.invoices.filter((i) => i.clientId !== a.clientId) }
+          : { ...b, clients: b.clients.map((x) => (x.id === a.clientId ? { ...x, userId: null, workspaceId: null, hasLogin: false } : x)) })
         const list = await loadWorkspaces()
-        if (c?.workspaceId && a.deleteWorkspace !== false && activeRef.current === c.workspaceId) { setActive(null); setActiveId(list[0]?.id || null) }
+        if (c?.workspaceId && activeRef.current === c.workspaceId) { setActive(null); setActiveId(list[0]?.id || null) }
         return true
       }
 

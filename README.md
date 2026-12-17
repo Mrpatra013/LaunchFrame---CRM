@@ -162,5 +162,8 @@ Tasks in a client workspace: **To do → In progress → Review / Revisions → 
 - **Deliverables** lists delivered tasks by month (`tasks.done_at`).
 - **Invoices** shows the client their issued invoices (never drafts) and what's due.
 
-Card menu on the Clients page: Edit details, New invoice, Give login, Reset password, Remove login (they can't sign in; everything else stays) and **Remove client**. Removing a client deletes their login, their details and, unless you untick it, their workspace with its chats and tasks. You type their name to confirm. Their invoices stay in Invoices and the Tracker with the details printed on them.
+Card menu on the Clients page: Edit details, New invoice, Give login, Reset password, Remove login and **Remove client**.
+- **Remove login** deletes their login **and their workspace** (Work and Founders chats, tasks, deliverables). Their details and invoices stay, and you can give them a new login later.
+- **Remove client** deletes their login, their workspace, **all their invoices** (which also leave the Tracker's revenue) and their details. You type their name to confirm.
+- Deleting a client from the Invoices page also deletes their invoices.
 

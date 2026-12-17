@@ -14,9 +14,10 @@
 //   { action: 'createClient', client, email, password, clientId? }  login + own workspace (Work and
 //                                                       Founders channels) + the client record
 //   { action: 'clientPassword', clientId, password }    set a new password for a client's login
-//   { action: 'removeClientLogin', clientId }           delete the login; record, invoices and workspace stay
-//   { action: 'removeClient', clientId, deleteWorkspace } delete the login, the record and (by default)
-//                                                       the workspace; invoices stay, unlinked
+//   { action: 'removeClientLogin', clientId }           delete the login and their workspace; the client
+//                                                       record and invoices stay
+//   { action: 'removeClient', clientId }                delete the login, the workspace, their invoices
+//                                                       and the client record
 //
 // Only owners (main or co-owner) of a workspace may manage its teammates. Owners themselves
 // can never be changed or removed through here.
@@ -258,12 +259,15 @@ Deno.serve(async (req) => {
         const { error } = await admin.auth.admin.deleteUser(cl.user_id)
         if (error) return fail(error.message, 500)
       }
+      // their workspace (Work and Founders chats, tasks, deliverables) goes with the login
+      if (cl.workspace_id) {
+        const { error } = await admin.from('workspaces').delete().eq('id', cl.workspace_id)
+        if (error) return fail(error.message, 500)
+      }
       if (body.action === 'removeClient') {
-        if (cl.workspace_id && body.deleteWorkspace !== false) {
-          const { error } = await admin.from('workspaces').delete().eq('id', cl.workspace_id)
-          if (error) return fail(error.message, 500)
-        }
-        // invoices keep their bill-to copy; their link to the client is cleared (on delete set null)
+        // removing the client also deletes every invoice made for them, then the record
+        const { error: invErr } = await admin.from('invoices').delete().eq('client_id', cl.id)
+        if (invErr) return fail(invErr.message, 500)
         const { error } = await admin.from('clients').delete().eq('id', cl.id)
         if (error) return fail(error.message, 500)
       }

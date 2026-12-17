@@ -45,7 +45,7 @@ export default function ClientsPage({ openMenu, openWorkspace, newInvoice }) {
 
   const removeLogin = async (c) => {
     setMenuFor(null)
-    if (await ask({ title: 'Remove their login?', message: `${c.name} can no longer sign in. Their details, invoices and workspace stay. You can give them a new login later.`, confirmLabel: 'Remove login' })) {
+    if (await ask({ title: 'Remove their login?', message: `${c.name} can no longer sign in, and their workspace is deleted with its Work and Founders chats, tasks and deliverables. Their details and invoices stay; you can give them a new login later. This can’t be undone.`, confirmLabel: 'Remove login' })) {
       await dispatch({ type: 'removeClientLogin', clientId: c.id })
     }
   }
@@ -232,14 +232,13 @@ function ResetPassword({ client, onClose, onDone }) {
 function RemoveClient({ client, onClose }) {
   const { state, dispatch } = useStore()
   const [typed, setTyped] = useState('')
-  const [dropWs, setDropWs] = useState(true)
   const [busy, setBusy] = useState(false)
   const n = state.billing.invoices.filter((i) => i.clientId === client.id).length
   const match = typed.trim().toLowerCase() === client.name.trim().toLowerCase()
   const go = async () => {
     if (!match || busy) return
     setBusy(true)
-    const ok = await dispatch({ type: 'removeClient', clientId: client.id, deleteWorkspace: dropWs })
+    const ok = await dispatch({ type: 'removeClient', clientId: client.id })
     setBusy(false)
     if (ok) onClose()
   }
@@ -249,15 +248,9 @@ function RemoveClient({ client, onClose }) {
       <ul className="cl-remove-list">
         {client.hasLogin && <li>Their login is deleted and they’re signed out.</li>}
         <li>Their client details are deleted.</li>
-        {client.workspaceId && <li>{dropWs ? 'Their workspace is deleted, with its Work and Founders chats, tasks and deliverables.' : 'Their workspace stays, without them in it.'}</li>}
-        <li className="keep">{n ? `Their ${n} invoice${n === 1 ? '' : 's'} stay in Invoices and the Tracker, with the details printed on them.` : 'They have no invoices.'}</li>
+        {client.workspaceId && <li>Their workspace is deleted, with its Work and Founders chats, tasks and deliverables.</li>}
+        {n > 0 && <li>Their {n} invoice{n === 1 ? ' is' : 's are'} deleted, and leave{n === 1 ? 's' : ''} the Tracker’s revenue.</li>}
       </ul>
-      {client.workspaceId && (
-        <label className="fin-check">
-          <input type="checkbox" checked={dropWs} onChange={(e) => setDropWs(e.target.checked)} />
-          <span><b>Also delete their workspace</b><small>Untick to keep the chat and task history.</small></span>
-        </label>
-      )}
       <p className="muted" style={{ margin: 0, fontSize: 13 }}>This can’t be undone.</p>
       <div className="field"><label>Type <b>{client.name}</b> to confirm</label><input className="input" autoFocus={CAN_AUTOFOCUS} value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && go()} /></div>
     </Modal>

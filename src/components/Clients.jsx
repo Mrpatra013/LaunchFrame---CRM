@@ -496,7 +496,7 @@ function ClientList({ onInvoices, onBill, openClientsPage }) {
 
   const remove = async (c) => {
     const n = invoices.filter((i) => i.clientId === c.id).length
-    if (await ask({ title: 'Delete client?', message: `${c.name} will be removed from your clients.${n ? ` Their ${n} invoice${n === 1 ? '' : 's'} stay, with the details printed on them.` : ''}`, confirmLabel: 'Delete' })) {
+    if (await ask({ title: 'Delete client?', message: `${c.name} will be removed from your clients.${n ? ` Their ${n} invoice${n === 1 ? ' is' : 's are'} deleted too.` : ''} This can’t be undone.`, confirmLabel: 'Delete' })) {
       await dispatch({ type: 'deleteClient', id: c.id })
     }
   }
